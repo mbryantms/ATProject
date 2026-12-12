@@ -59,8 +59,10 @@ The integration in `settings.py` is configured with:
 | Setting | Value | Purpose |
 |---------|-------|---------|
 | `traces_sample_rate` | `0.1` | Capture 10% of requests for performance tracing |
-| `profiles_sample_rate` | `0.1` | Profile 10% of traced requests |
-| `send_default_pii` | `False` | Do not send user emails/IPs to Sentry |
+| `profile_session_sample_rate` + `profile_lifecycle="trace"` | `0.1` | Continuous profiler: profile 10% of worker sessions, while a trace is active |
+| `data_collection` | `user_info: False`, cookies off, no HTTP bodies | Do not send user ids/emails/IPs, cookies or request bodies to Sentry |
+
+These live in `SENTRY_INIT_OPTIONS` (sentry-sdk 3.x names; `profiles_sample_rate` and `send_default_pii` from 2.x no longer exist and raise `TypeError`). `engine/tests/test_sentry_config.py` checks the installed SDK accepts every option, so an SDK upgrade that renames one fails CI instead of the production boot.
 
 To increase tracing coverage (costs more quota), raise `traces_sample_rate` toward `1.0`. For a low-traffic personal blog, `1.0` is fine and stays within the free tier.
 

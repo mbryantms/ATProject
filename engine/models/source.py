@@ -175,9 +175,8 @@ def source_search_vector():
     subquery, capped so the combined tsvector stays under Postgres's 1MB
     limit.
     """
-    from django.contrib.postgres.aggregates import StringAgg
     from django.contrib.postgres.search import SearchVector
-    from django.db.models import OuterRef, Subquery, Value
+    from django.db.models import OuterRef, StringAgg, Subquery, Value
     from django.db.models.functions import Cast, Coalesce, Left
 
     file_text = Left(

@@ -24,13 +24,13 @@ RUN npm run build
 
 
 # -- Stage 2: Python production image --
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # uv installs the locked Python dependencies straight from uv.lock, so there is
 # no separately-maintained requirements.txt to drift out of sync (Dependabot
 # bumps pyproject.toml + uv.lock and the image follows). Pinned so the build is
 # reproducible; Dependabot's docker ecosystem tracks this tag.
-COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.14 /uv /uvx /bin/
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1

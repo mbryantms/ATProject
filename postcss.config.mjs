@@ -1,4 +1,4 @@
-// ESM config: cssnano 9, postcss-nested 8 and postcss-import 17 are ESM-only,
+// ESM config: cssnano 10, postcss-nested 9 and postcss-import 17 are ESM-only,
 // so this file must be a module (package.json has no "type": "module", hence
 // the .mjs extension). postcss-cli / postcss-load-config pick it up by name.
 import autoprefixer from 'autoprefixer';
@@ -17,6 +17,6 @@ export default {
     postcssCustomProperties,
     autoprefixer,
     postcssSorting,
-    cssnano({ preset: 'default' }),
+    cssnano(),
   ],
 };

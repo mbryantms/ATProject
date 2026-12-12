@@ -1,6 +1,6 @@
 # ATProject
 
-Personal publishing platform built with Django 6.0, PostgreSQL, and modern frontend tooling.
+Personal publishing platform built with Django 6.1, PostgreSQL, and modern frontend tooling.
 
 ## First-time local setup
 
@@ -74,13 +74,13 @@ posts-md/               # Markdown content files
 
 ## Tech Stack
 
-- **Backend**: Django 6.0, PostgreSQL (Neon in prod, Docker locally), Celery + Redis
+- **Backend**: Django 6.1, PostgreSQL (Neon in prod, Docker locally), Celery + Redis
 - **Content**: Pandoc via pypandoc, BeautifulSoup4, Bleach + nh3 (sanitization)
 - **Storage**: Cloudflare R2 via django-storages (S3-compatible)
 - **Frontend**: PostCSS, esbuild (ES2017), @floating-ui/dom
 - **Citations**: citeproc-js via Node.js subprocess, CSL styles
 - **Observability**: Sentry SDK (Django + Celery integrations); see [SENTRY.md](SENTRY.md)
-- **Deployment**: Railway, Docker (multi-stage: Node builder + Python 3.14-slim), Gunicorn, WhiteNoise
+- **Deployment**: Railway, Docker (multi-stage: Node builder + Python 3.15-slim), Gunicorn, WhiteNoise
 
 ## Key Patterns
 
@@ -254,7 +254,8 @@ Every dependency source is tracked by Dependabot ([.github/dependabot.yml](.gith
 - **Security:** Dependabot alerts + security-update PRs are enabled in the repo settings, and the CI `security` job runs `pip-audit` and `npm audit --audit-level=high` on every PR and weekly on `main`.
 - **Auto-merge:** [dependabot-auto-merge.yml](.github/workflows/dependabot-auto-merge.yml) enables GitHub auto-merge on Dependabot PRs for patch/minor bumps; they merge once the required CI checks pass. Major bumps wait for review. Merging to `main` deploys via Railway, so narrow the allowed update types there if that is ever too aggressive.
 - **Version pins live in one place:** every pre-commit hook is a `local` hook running the project-pinned tool (`pre-commit-hooks` and `ruff` from `uv.lock`, `prettier` from `package-lock.json`), so pre-commit, CI and editors always agree and there are no remote hook revs to refresh.
-- **Known ceiling:** Django is held at 6.0.x by `django-celery-beat` (its latest release requires `django<6.1`). Dependabot would fail the whole uv run trying to resolve 6.1, so `dependabot.yml` ignores Django *minor* updates. When a django-celery-beat PR arrives that lifts the cap, delete that `ignore` entry and bump Django.
+- **Django cap override:** `django-celery-beat` 2.9.0 declares `Django<6.1`, but works on 6.1 (tests, its migrations, admin and the `DatabaseScheduler` all pass). `[tool.uv] override-dependencies` in `pyproject.toml` replaces that cap so the project can track current Django. The override also replaces the project's own `django` requirement, so edit both together, and delete the override once a django-celery-beat release lifts the cap.
+- **Sentry options:** `SENTRY_INIT_OPTIONS` in settings is validated against the installed SDK by `engine/tests/test_sentry_config.py` — `sentry_sdk.init` raises on unknown options, and only when `SENTRY_DSN` is set (i.e. in production).
 
 Manual refresh, if ever needed:
 

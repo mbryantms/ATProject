@@ -647,19 +647,36 @@ LOGGING = {
 # ==============================================================================
 
 SENTRY_DSN = env("SENTRY_DSN", default=None)
+
+# Options for sentry-sdk 3.x. Kept as a setting so the test suite can verify the
+# installed SDK still accepts every key: an unknown option raises TypeError at
+# import time, which would stop the app from booting whenever SENTRY_DSN is set.
+#
+# sentry-sdk 3 replaced ``send_default_pii`` with ``data_collection`` (and now
+# collects most categories unless told otherwise) and replaced transaction
+# profiling (``profiles_sample_rate``) with the continuous profiler.
+SENTRY_INIT_OPTIONS = {
+    "traces_sample_rate": 0.1,
+    # Profile 10% of process sessions, only while a trace is being recorded.
+    "profile_session_sample_rate": 0.1,
+    "profile_lifecycle": "trace",
+    # No user identity (id/email/IP), cookies or request bodies leave the app.
+    # Headers and query strings are still sent with sensitive keys filtered.
+    "data_collection": {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_bodies": [],
+    },
+    "environment": env("SENTRY_ENVIRONMENT", default="production"),
+}
+
 if SENTRY_DSN:
     try:
         import sentry_sdk
-
-        sentry_sdk.init(
-            dsn=SENTRY_DSN,
-            traces_sample_rate=0.1,
-            profiles_sample_rate=0.1,
-            send_default_pii=False,
-            environment=env("SENTRY_ENVIRONMENT", default="production"),
-        )
     except ImportError:
         pass
+    else:
+        sentry_sdk.init(dsn=SENTRY_DSN, **SENTRY_INIT_OPTIONS)
 
 
 # ==============================================================================
