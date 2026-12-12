@@ -113,7 +113,7 @@ RSS 2.0 + Atom 1.0 for five collections (global, featured, per-tag, per-category
 ## Technology Stack
 
 ### Backend
-- **Framework**: Django 6.0+
+- **Framework**: Django 6.1+
 - **Database**: PostgreSQL (Neon in prod; Docker locally — see `compose.yaml`)
 - **Task Queue**: Celery + Redis
 - **Scheduler**: django-celery-beat
@@ -143,7 +143,7 @@ boto3
 beautifulsoup4
 bleach
 nh3
-sentry-sdk[django,celery]>=2.0
+sentry-sdk>=3.1
 ```
 
 Authoritative versions live in `pyproject.toml`.

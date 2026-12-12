@@ -731,7 +731,7 @@ def _extract_color_info(img) -> dict[str, Any]:
         color_info["color_palette"] = colors
 
         # Calculate average color
-        pixels = list(img_small.getdata())
+        pixels = img_small.get_flattened_data()
         avg_r = sum(p[0] for p in pixels) // len(pixels)
         avg_g = sum(p[1] for p in pixels) // len(pixels)
         avg_b = sum(p[2] for p in pixels) // len(pixels)
