@@ -122,7 +122,7 @@ class PageAdmin(admin.ModelAdmin):
                     "dropcap_style",
                 ],
                 "description": (
-                    "Write page content in Pandoc-flavoured Markdown. The same "
+                    "Write page content in Pandoc-flavored Markdown. The same "
                     "rendering pipeline used for posts runs on save."
                 ),
             },
@@ -175,7 +175,7 @@ class PageAdmin(admin.ModelAdmin):
         )
         formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
         formfield.help_text = (
-            "Pandoc-flavoured Markdown with admonitions, asset references, "
+            "Pandoc-flavored Markdown with admonitions, asset references, "
             "citations, footnotes, tables, and math."
         )
         return formfield

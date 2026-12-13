@@ -17,6 +17,17 @@
     <button class="search-trigger" data-search-trigger aria-label="Search (⌘K)" title="Search (⌘K)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
     </button>
+    {% if post and request.resolver_match.url_name == 'post-detail' %}
+      <div class="reader-settings" hidden>
+        <button class="reader-trigger" type="button" aria-label="Reading options" title="Reading options" aria-expanded="false" aria-controls="reading-options">Aa</button>
+        <div class="reading-options" id="reading-options" role="group" aria-label="Reading options" hidden>
+          <button type="button" name="reader-large">Larger text</button>
+          <button type="button" name="reader-wide">Wider text</button>
+          <button type="button" name="reader-left">Align left</button>
+          <button type="button" name="reader-simple">Plain initials</button>
+        </div>
+      </div>
+    {% endif %}
     <button class="theme-toggle" data-theme-toggle aria-label="Toggle theme" title="Toggle theme">
       <svg class="theme-icon theme-icon-auto" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>

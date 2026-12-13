@@ -23,9 +23,27 @@ if (menu && nav) {
 }
 
 const article = document.querySelector('.article-view #markdownBody');
-if (article) {
-  const tools = document.querySelector('.reading-options');
-  tools.hidden = false;
+const settings = document.querySelector('.reader-settings');
+if (article && settings) {
+  const trigger = settings.querySelector('.reader-trigger');
+  const tools = settings.querySelector('.reading-options');
+  settings.hidden = false;
+  function show(open) {
+    tools.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  }
+  trigger.addEventListener('click', () => show(tools.hidden));
+  settings.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !tools.hidden) {
+      show(false);
+      trigger.focus();
+    }
+  });
+  function dismiss(event) {
+    if (!settings.contains(event.target)) show(false);
+  }
+  document.addEventListener('click', dismiss);
+  document.addEventListener('focusin', dismiss);
   for (const control of tools.querySelectorAll('button[name]')) {
     const field = control.name;
     const apply = (enabled) => {
@@ -51,67 +69,4 @@ if (article) {
     if (field === 'reader-simple' && !article.querySelector('.dropcap-letter'))
       control.hidden = true;
   }
-  const citation = document.querySelector('[data-article-citation]');
-  if (citation && navigator.clipboard) {
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.textContent = 'Copy citation';
-    copy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(citation.textContent.trim());
-        copy.textContent = 'Copied';
-      } catch {
-        copy.textContent = 'Select the citation above to copy';
-      }
-    });
-    citation.after(copy);
-  }
-  const key = 'architextual-section-' + location.pathname;
-  const resume = tools.querySelector('[data-resume]');
-  const save = tools.querySelector('[data-save]');
-  const sections = [...article.querySelectorAll('section[id]')];
-  let saved;
-  try {
-    saved = localStorage.getItem(key);
-  } catch {
-    save.hidden = true;
-  }
-  function update() {
-    save.setAttribute('aria-pressed', String(Boolean(saved)));
-    save.querySelector('span').textContent = saved ? 'Saved' : 'Save';
-    save.title = saved
-      ? 'Stop saving and clear my section'
-      : 'Remember my section on this device';
-    resume.hidden = !saved || saved === article.id || !document.getElementById(saved);
-    if (!resume.hidden) resume.href = '#' + encodeURIComponent(saved);
-  }
-  function store(id) {
-    try {
-      if (id) localStorage.setItem(key, id);
-      else localStorage.removeItem(key);
-      saved = id;
-      update();
-    } catch {
-      save.hidden = true;
-    }
-  }
-  if (!sections.length) save.hidden = true;
-  update();
-  save.addEventListener('click', () => store(saved ? null : article.id));
-  let timer;
-  window.addEventListener(
-    'scroll',
-    () => {
-      if (!saved) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!saved) return;
-        const current = sections
-          .filter((s) => s.getBoundingClientRect().top < innerHeight / 3)
-          .pop();
-        if (current && saved !== current.id) store(current.id);
-      }, 180);
-    },
-    { passive: true },
-  );
 }

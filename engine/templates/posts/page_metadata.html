@@ -111,23 +111,6 @@
 {% endif %}
 </div>
 {% endif %}
-<div class="reading-options" role="group" aria-label="Reading options" hidden>
-  <button type="button" name="reader-large" aria-label="Larger text" title="Larger text">A+</button>
-  <button type="button" name="reader-left" aria-label="Align left" title="Align left">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 10h12M3 15h18M3 20h10"/></svg>
-  </button>
-  <button type="button" name="reader-wide" aria-label="Wider text" title="Wider text">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4v16M22 4v16M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3"/></svg>
-  </button>
-  <button type="button" name="reader-simple" aria-label="Plain initials" title="Plain initials">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15 4-10 4 10M5 11h4m5-5h7m-7 5h7m-7 4h7M3 20h18"/></svg>
-  </button>
-  <button type="button" data-save title="Remember my section on this device" aria-pressed="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg><span>Save</span>
-  </button>
-  <a data-resume hidden>Resume</a>
-  <a href="#cite-article" title="Cite this article">Cite</a>
-</div>
 {% if post.correction %}<aside class="correction"><strong>Correction</strong> {{ post.correction|linebreaksbr }}</aside>{% endif %}
 {# Series #}
 {% if post.series %}

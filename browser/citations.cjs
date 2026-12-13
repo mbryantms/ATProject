@@ -18,7 +18,7 @@ const html = process.argv[2]
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
-    for (const width of [320, 375, 376, 390, 768, 1440]) {
+    for (const width of [320, 375, 376, 390, 768, 900, 1440, 1761]) {
       const touch = width < 500;
       const p = await browser.newPage({
         viewport: { width, height: 780 },
@@ -124,12 +124,53 @@ async function run() {
       }
       if (process.argv[2]) {
         assert.equal(await p.locator('.article-abstract').isVisible(), true);
+        const entry = p.locator('#ref-survey');
+        const copy = entry.locator('.copy-citation-button');
+        if (!touch) await copy.hover();
+        else await copy.focus();
+        const returns = entry.locator('.return-citation');
+        assert.equal(await returns.count(), 1);
+        assert.equal(
+          await entry.locator('.return-citation + .copy-citation-button').count(),
+          1,
+        );
+        assert.equal(
+          await returns.evaluate((el) => getComputedStyle(el).backgroundImage),
+          'none',
+        );
+        assert.equal(
+          await returns.evaluate((el) => getComputedStyle(el).textDecorationLine),
+          'none',
+        );
+        if (!touch) {
+          await returns.hover();
+          assert.equal(
+            await returns.evaluate((el) => getComputedStyle(el).textDecorationLine),
+            'underline',
+          );
+        }
+        // The entry has a hanging indent. Check the text rectangle, since
+        // the anchor itself can be outside the button while its glyphs overlap.
+        assert.ok(
+          await returns.first().evaluate((anchor) => {
+            const range = document.createRange();
+            range.selectNodeContents(anchor);
+            const text = range.getBoundingClientRect();
+            const box = anchor.getBoundingClientRect();
+            return text.left >= box.left - 1 && text.right <= box.right + 1;
+          }),
+        );
         const nav = p.locator('.article-contents');
         assert.ok(await nav.getByText('Contents', { exact: true }).isVisible());
         assert.equal(
           await nav.locator('.contents-supplements .section-index').count(),
           0,
         );
+        const summary = nav.locator('summary');
+        await summary.click();
+        assert.equal(await nav.locator('a').first().isVisible(), false);
+        await summary.press('Enter');
+        assert.ok(await nav.locator('a').first().isVisible());
         const child = nav.locator('[data-toc-children] a').first();
         if (await child.count()) {
           const parent = nav.locator('a').first();
@@ -144,8 +185,23 @@ async function run() {
           );
         }
         assert.equal(await p.locator('#page-metadata summary').count(), 0);
+        assert.equal(
+          await p
+            .locator('#page-metadata .reading-options, [data-save], #cite-article')
+            .count(),
+          0,
+        );
+        const settings = p.locator('#sidebar .reader-trigger');
+        assert.equal(await p.locator('.reading-options').isVisible(), false);
+        await settings.click();
         assert.equal(await p.locator('.reading-options').isVisible(), true);
-        for (const name of ['reader-large', 'reader-simple', 'reader-left']) {
+        assert.equal(await p.locator('[name="reader-wide"]').isVisible(), width > 760);
+        for (const name of [
+          'reader-large',
+          'reader-simple',
+          'reader-left',
+          'reader-wide',
+        ]) {
           const button = p.locator('[name="' + name + '"]');
           if (await button.isVisible()) {
             await button.click();
@@ -158,8 +214,43 @@ async function run() {
             await button.click();
           }
         }
-        await p.locator('.reading-options a[href="#cite-article"]').click();
-        assert.match(p.url(), /#cite-article$/);
+        await p.keyboard.press('Escape');
+        assert.equal(await settings.getAttribute('aria-expanded'), 'false');
+        if (width >= 1440) {
+          await p.addStyleTag({
+            content:
+              '#markdownBody section.block { padding-bottom: 65vh } #markdownBody section.block > .heading { margin-bottom: 44vh }',
+          });
+          await nav.locator('[data-toc-children] a').first().click();
+          const widget = p.locator('.reading-progress');
+          await widget.waitFor({ state: 'visible' });
+          const trail = widget.locator('.rp-trail a');
+          await widget
+            .locator('.rp-trail a[aria-current]')
+            .filter({ hasText: 'Map scales' })
+            .waitFor();
+          assert.equal(await trail.count(), 2);
+          await widget.locator('button').click();
+          assert.equal(
+            await widget.locator('#section-outline a').count(),
+            await nav.locator('a').count(),
+          );
+          await widget.locator('#section-outline a[aria-current]').press('Escape');
+          assert.equal(
+            await widget.locator('button').getAttribute('aria-expanded'),
+            'false',
+          );
+          const next = widget.locator('[rel="next"]');
+          const destination = await next.getAttribute('href');
+          await next.click();
+          assert.equal(new URL(p.url()).hash, destination);
+          await widget
+            .locator('.rp-trail a[aria-current]')
+            .filter({ hasText: 'Field measurements' })
+            .waitFor();
+          await widget.locator('[rel="prev"]').click();
+          assert.equal(new URL(p.url()).hash, await child.getAttribute('href'));
+        }
       }
       if (touch) {
         await link.tap();

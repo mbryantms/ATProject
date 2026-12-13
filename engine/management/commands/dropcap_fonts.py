@@ -9,7 +9,7 @@ Add, remove and list dropcap faces.
 
 ``add`` fetches the family from the Google Fonts repository (ofl/, apache/
 and ufl/ directories) or takes a local TTF/OTF, subsets it to Latin letters
-and digits as woff2, writes it with its licence text under
+and digits as woff2, writes it with its license text under
 ``static/font/dropcap/<key>/``, inserts a ``_s(...)`` entry into the
 registry's group section and regenerates ``dropcaps.css``. ``remove`` does
 the reverse and refuses while any post, page or the site default still
@@ -17,9 +17,9 @@ uses the key unless ``--force`` (which resets those to inherit; markdown
 ``::: {.dropcap-<key>}`` blocks are listed for hand editing, since they
 simply stop matching once the style is gone).
 
-Only the OFL, Apache and UFL licences are accepted from Google Fonts; a
-local font needs its licence file passed explicitly, and it is your call
-that the licence permits web embedding.
+Only the OFL, Apache and UFL licenses are accepted from Google Fonts; a
+local font needs its license file passed explicitly, and it is your call
+that the license permits web embedding.
 """
 
 from __future__ import annotations
@@ -176,7 +176,7 @@ def licence_id_for(filename: str) -> str:
         return LICENCE_FILES[filename]
     except KeyError as exc:
         raise CommandError(
-            f"Unrecognised licence file {filename!r}; expected one of "
+            f"Unrecognized license file {filename!r}; expected one of "
             f"{', '.join(LICENCE_FILES)}"
         ) from exc
 
@@ -200,7 +200,7 @@ def _fetch(url: str, *, binary: bool = False):
 
 
 def resolve_google_family(family: str) -> dict:
-    """Locate a family in google/fonts; returns dir, files, licence and the
+    """Locate a family in google/fonts; returns dir, files, license and the
     display name from METADATA.pb."""
     slug = slugify_family(family)
     for top in GOOGLE_DIRS:
@@ -211,7 +211,7 @@ def resolve_google_family(family: str) -> dict:
         licence = next((n for n in LICENCE_FILES if n in names), None)
         if licence is None:
             raise CommandError(
-                f"{top}/{slug} has no recognised licence file; refusing to ship it."
+                f"{top}/{slug} has no recognized license file; refusing to ship it."
             )
         display = family
         if "METADATA.pb" in names:
@@ -273,10 +273,10 @@ class Command(BaseCommand):
         add.add_argument(
             "--source", help="Local TTF/OTF instead of Google Fonts (needs --license)."
         )
-        add.add_argument("--license", help="Licence text file for --source.")
+        add.add_argument("--license", help="License text file for --source.")
         add.add_argument(
             "--license-id",
-            help="Short licence label for the registry when --license is not "
+            help="Short license label for the registry when --license is not "
             "an OFL/LICENSE/UFL file (e.g. 'Freeware (Dieter Steffmann)').",
         )
         add.add_argument("--weight", type=int, default=None)
@@ -342,7 +342,7 @@ class Command(BaseCommand):
         fonts_dir = self._fonts_dir(options)
         usage = self._usage_counts()
         self.stdout.write(
-            f"{'key':<24}{'group':<14}{'weight':<8}{'file':>9}  {'licence':<11}usage"
+            f"{'key':<24}{'group':<14}{'weight':<8}{'file':>9}  {'license':<11}usage"
         )
         for s in dropcaps.STYLES:
             path = fonts_dir / s.key / (s.file or f"{s.key}.woff2")

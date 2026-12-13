@@ -815,7 +815,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             )
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
             formfield.help_text = (
-                "Pandoc-flavoured Markdown. See the reference panel above for "
+                "Pandoc-flavored Markdown. See the reference panel above for "
                 "admonitions, asset (<code>@asset:key</code>), citation "
                 "(<code>[@key]</code>), footnote, and math syntax."
             )
@@ -1868,7 +1868,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     ("abstract",),
                 ),
                 "description": (
-                    "Write your post content in Pandoc-flavoured Markdown. "
+                    "Write your post content in Pandoc-flavored Markdown. "
                     "The render pipeline processes it on save; the preview button "
                     "renders it live with site CSS."
                 ),

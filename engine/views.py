@@ -851,9 +851,6 @@ class PostDetailView(SEOContextMixin, DetailView):
             u.get_full_name() or u.username
             for u in [post.author, *post.co_authors.all()]
         ]
-        context["article_url"] = self.request.build_absolute_uri(
-            post.get_absolute_url()
-        )
         context["show_updated"] = bool(
             post.published_at
             and timezone.localdate(post.published_at)
@@ -955,7 +952,6 @@ class PostDetailView(SEOContextMixin, DetailView):
         context["seo_title"] = post.title
         context["seo_description"] = post.get_meta_description()
         context["seo_canonical"] = post.get_canonical_url(site_url)
-        context["article_url"] = context["seo_canonical"] or context["article_url"]
         context["seo_image"] = og_image
         context["seo_og_type"] = "article"
         context["seo_twitter_card"] = "summary_large_image" if og_image else "summary"

@@ -204,7 +204,11 @@ class PublishingTests(TestCase):
     def test_no_math_payload_when_unneeded(self):
         response = self.client.get(self.post.get_absolute_url())
         self.assertNotContains(response, "tex-mml-chtml.js")
-        self.assertContains(response, "Cite this article")
+        self.assertNotContains(response, "Cite this article")
+        self.assertNotContains(response, "data-save")
+        self.assertNotContains(response, "cite-article")
+        self.assertContains(response, "Publication history")
+        self.assertNotContains(self.client.get("/"), "reader-trigger")
 
     @override_settings(PRESIGNED_UPLOAD_API_TOKEN="fixture", PRESIGNED_UPLOAD_USER="")
     def test_bearer_without_explicit_identity_rejected(self):
@@ -401,6 +405,7 @@ class PublishingTests(TestCase):
             [tag.get_text(strip=True) for tag in nav.select(".section-index")],
             ["1", "1.1", "1.1.1", "1.2", "2"],
         )
+        self.assertTrue(nav.select_one("details[open] > summary.contents-label"))
         self.assertTrue(nav.select_one('.contents-supplements a[href="#references"]'))
         self.assertFalse(nav.select(".contents-supplements .section-index"))
         if output := os.environ.get("ARTICLE_BROWSER_FIXTURE"):

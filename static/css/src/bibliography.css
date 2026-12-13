@@ -114,6 +114,11 @@ a.citation:visited {
 .copy-citation-button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 1.55em;
+  min-height: 1.45em;
+  box-sizing: border-box;
+  font: inherit;
   background: transparent;
   border: 0;
   padding: 0 0.2em;
@@ -121,10 +126,7 @@ a.citation:visited {
   color: var(--AT-citation-color);
   opacity: 0;
   transition: opacity 0.15s ease;
-  /* baseline (not text-bottom): the svg's baseline is its bottom edge, so
-     the icon sits on the text baseline like a glyph instead of hanging
-     down at descender depth. */
-  vertical-align: baseline;
+  vertical-align: middle;
 }
 .copy-citation-button svg {
   width: 0.85em;
@@ -135,7 +137,12 @@ a.citation:visited {
 .copy-citation-button:focus-visible {
   opacity: 0.65;
 }
-.copy-citation-button:hover {
+@media (hover: none) {
+  .copy-citation-button {
+    opacity: 0.75;
+  }
+}
+.reference-entry .copy-citation-button:is(:hover, :focus-visible) {
   opacity: 1;
 }
 .copy-citation-button.copied {
@@ -382,9 +389,20 @@ a.citation:focus-visible {
 .markdownBody a.citation:is(:link, :visited) {
   color: var(--AT-citation-color);
 }
-.return-citation {
+.markdownBody a.return-citation {
+  /* Keep the entry's hanging indent out of each independent link box. */
+  text-indent: 0;
   display: inline-block;
   white-space: nowrap;
-  font-size: 0.9em;
-  padding-inline: 0.25em;
+  font: 0.98em/1.45 var(--AT-monospaced-font-stack);
+  font-variant-emoji: text;
+  padding-inline: 0.12em;
+  color: var(--AT-citation-color);
+  text-decoration: none;
+}
+.markdownBody a.return-citation:is(:hover, :focus-visible) {
+  color: var(--AT-citation-hover-color);
+  text-decoration: underline;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.17em;
 }
