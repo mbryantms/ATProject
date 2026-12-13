@@ -1,596 +1,589 @@
-"""
-Core search logic.
-
-Provides full-text search, fuzzy matching, tag/page search, and faceted filtering.
-"""
+"""Shared ranking and visibility for the palette, results page, API and Library."""
 
 import re
 from datetime import datetime, time, timedelta
+from urllib.parse import quote
 
-from django.contrib.postgres.search import (
-    SearchHeadline,
-    SearchQuery,
-    SearchRank,
-    TrigramSimilarity,
+from django.contrib.auth import get_user_model
+from django.contrib.postgres.lookups import Unaccent
+from django.contrib.postgres.search import SearchQuery, SearchRank, TrigramSimilarity
+from django.db.models import Case, Count, F, FloatField, Q, TextField, Value, When
+from django.db.models.functions import (
+    Cast,
+    Coalesce,
+    Concat,
+    ExtractYear,
+    Lower,
+    NullIf,
+    Trim,
 )
-from django.db.models import Count, F, Q, Value
-from django.db.models.functions import Coalesce, ExtractYear, NullIf
+from django.urls import reverse
 from django.utils import timezone
 
 from engine.models import Category, Page, Post, PostCitation, Series, Source, Tag
 from engine.publication import live_posts
 
 from .parser import parse_query, resolve_tag_aliases
+from .passages import destination, fold, highlight, passage_links
 
-# Patterns to strip residual markdown/Pandoc syntax from snippets.
-# Applied only when content_html_cached is empty and raw markdown is used.
-_MD_CLEANUP = [
-    (re.compile(r"\{\.[\w-]+\}"), ""),  # Pandoc attributes: {.class-name}
-    (re.compile(r"\{#[\w-]+\}"), ""),  # Pandoc id attrs: {#id-name}
-    (re.compile(r"\{[^}]*\}"), ""),  # Any remaining brace attributes
-    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),  # [text](url) → text
-    (re.compile(r"\[([^\]]*)\]"), r"\1"),  # [text] → text (ref links)
-    (re.compile(r"[*_]{1,3}([^*_]+)[*_]{1,3}"), r"\1"),  # bold/italic
-    (re.compile(r"`([^`]+)`"), r"\1"),  # inline code
-    (re.compile(r"#{1,6}\s+"), ""),  # headings
-    (re.compile(r"^\s*[-*+]\s+", re.MULTILINE), ""),  # list markers
-    (re.compile(r"^\s*\d+\.\s+", re.MULTILINE), ""),  # ordered list markers
-    (re.compile(r"\s{2,}"), " "),  # collapse whitespace
-]
-
-
-def _clean_snippet(snippet):
-    """Strip markdown syntax and sanitize HTML from a snippet, preserving <mark> tags."""
-    if not snippet:
-        return snippet
-    # Sanitize: allow only <mark> tags (from SearchHeadline) to prevent XSS
-    # when the snippet source is raw markdown rather than pre-sanitized HTML.
-    import nh3
-
-    snippet = nh3.clean(snippet, tags={"mark"}, attributes={}, link_rel=None)
-    for pattern, replacement in _MD_CLEANUP:
-        snippet = pattern.sub(replacement, snippet)
-    return snippet.strip()
-
-
-# Pages whose content is embedded elsewhere rather than served at /{slug}/.
-_PAGE_URL_OVERRIDES = {
-    "home-intro": "/",
+GROUPS = {
+    "posts": "Article",
+    "sources": "Source",
+    "tags": "Tag",
+    "categories": "Category",
+    "series": "Series",
+    "pages": "Page",
 }
+SCOPES = {
+    "all": tuple(GROUPS),
+    "articles": ("posts",),
+    "sources": ("sources",),
+    "topics": ("tags", "categories", "series"),
+}
+SOURCE_FILTERS = {"source_author", "source_year", "venue", "type", "min_cited"}
 
 
-def _page_url(slug):
-    """Return the URL for a Page, respecting overrides for embedded pages."""
-    return _PAGE_URL_OVERRIDES.get(slug, f"/{slug}/")
-
-
-def _base_post_queryset(user=None):
-    """Return base queryset respecting visibility rules."""
-    if user and user.is_authenticated and (user.is_staff or user.is_superuser):
-        return (
-            Post.all_objects.filter(is_deleted=False)
-            .select_related("author", "series")
-            .prefetch_related("tags", "categories")
-        )
-    return (
-        Post.objects.published()
-        .public()
-        .select_related("author", "series")
-        .prefetch_related("tags", "categories")
-    )
-
-
-def search_posts(
-    parsed_query, filters=None, sort="relevance", limit=20, offset=0, user=None
-):
-    """
-    Full-text search against Post.search_vector.
-
-    Returns (queryset, total_count) where queryset is annotated with rank and snippet.
-    """
-    filters = filters or {}
-    qs = _base_post_queryset(user)
-
-    has_fulltext = bool(parsed_query.fulltext_query.strip())
-
-    if has_fulltext:
-        query = SearchQuery(
-            parsed_query.fulltext_query,
-            search_type="websearch",
-            config="english",
-        )
-        qs = qs.filter(search_vector=query)
-        # Prefer rendered HTML for clean snippets; fall back to raw markdown
-        # if content_html_cached is empty (not yet rendered by Celery).
-        snippet_source = Coalesce(
-            NullIf("content_html_cached", Value("")),
-            "content_markdown",
-        )
-        qs = qs.annotate(
-            rank=SearchRank("search_vector", query),
-            snippet=SearchHeadline(
-                snippet_source,
-                query,
-                config="english",
-                start_sel="<mark>",
-                stop_sel="</mark>",
-                max_words=35,
-                min_words=15,
-                max_fragments=3,
-            ),
-        )
-    else:
-        qs = qs.annotate(
-            rank=Value(0.0),
-            snippet=Value(""),
-        )
-
-    qs = _apply_filters(qs, parsed_query, filters)
-    qs = _order(qs, sort, has_fulltext)
-    total = qs.count()
-    return qs[offset : offset + limit], total, qs
-
-
-def _apply_filters(qs, parsed_query, filters):
-    # Apply field-scoped filters from parsed query
-    if parsed_query.title_filters:
-        title_q = Q()
-        for t in parsed_query.title_filters:
-            title_q |= Q(title__icontains=t)
-        qs = qs.filter(title_q)
-
-    if parsed_query.tag_filters:
-        tag_slugs = resolve_tag_aliases(parsed_query.tag_filters)
-        if tag_slugs:
-            qs = qs.filter(tags__slug__in=tag_slugs)
-
-    if parsed_query.category_filters:
-        cat_q = Q()
-        for c in parsed_query.category_filters:
-            cat_q |= Q(categories__name__iexact=c) | Q(categories__slug__iexact=c)
-        qs = qs.filter(cat_q)
-
-    if parsed_query.series_filters:
-        series_q = Q()
-        for s in parsed_query.series_filters:
-            series_q |= Q(series__title__icontains=s) | Q(series__slug__iexact=s)
-        qs = qs.filter(series_q)
-
-    if parsed_query.author_filters:
-        author_q = Q()
-        for a in parsed_query.author_filters:
-            author_q |= (
-                Q(author__username__icontains=a)
-                | Q(author__first_name__icontains=a)
-                | Q(author__last_name__icontains=a)
-            )
-        qs = qs.filter(author_q)
-
-    # Apply additional filters from query params
-    if filters.get("tags"):
-        qs = qs.filter(tags__slug__in=filters["tags"])
-
-    if filters.get("categories"):
-        qs = qs.filter(categories__slug__in=filters["categories"])
-
-    if filters.get("date_from"):
-        qs = qs.filter(
-            published_at__gte=timezone.make_aware(
-                datetime.combine(filters["date_from"], time.min)
-            )
-        )
-
-    if filters.get("date_to"):
-        qs = qs.filter(
-            published_at__lt=timezone.make_aware(
-                datetime.combine(filters["date_to"] + timedelta(days=1), time.min)
-            )
-        )
-
-    if filters.get("completion"):
-        qs = qs.filter(completion_status__in=filters["completion"])
-
-    if filters.get("year"):
-        qs = qs.filter(published_at__year=filters["year"])
-
-    return qs.distinct()
-
-
-def _order(qs, sort, has_fulltext):
-    if sort == "date-newest":
-        qs = qs.order_by("-published_at")
-    elif sort == "date-oldest":
-        qs = qs.order_by("published_at")
-    elif sort == "title":
-        qs = qs.order_by("title")
-    else:
-        # Relevance (default)
-        if has_fulltext:
-            qs = qs.order_by("-rank", "-published_at")
-        else:
-            qs = qs.order_by("-published_at")
-
-    return qs.order_by(*qs.query.order_by, "pk")
-
-
-def search_posts_fuzzy(query_str, limit=5, user=None):
-    """
-    Fuzzy search fallback using trigram similarity on title.
-
-    Used when full-text search returns 0 results.
-    """
-    if not query_str or not query_str.strip():
-        return Post.objects.none(), None
-
-    qs = _base_post_queryset(user)
-    qs = (
-        qs.annotate(similarity=TrigramSimilarity("title", query_str))
-        .filter(similarity__gt=0.15)
-        .order_by("-similarity")[:limit]
-    )
-
-    results = list(qs)
-    did_you_mean = results[0].title if results else None
-    return results, did_you_mean
-
-
-def _visible_post_filter(user=None):
-    """Return a Q filter for counting only visible posts."""
-    if user and user.is_authenticated and (user.is_staff or user.is_superuser):
-        return Q(posts__is_deleted=False)
-    return live_posts("posts__")
-
-
-def search_tags(query_str, limit=5, user=None):
-    """Search active tags by name, including aliases."""
-    if not query_str or not query_str.strip():
-        return Tag.objects.none()
-
-    qs = (
-        Tag.objects.active()
-        .annotate(similarity=TrigramSimilarity("name", query_str))
-        .filter(Q(name__icontains=query_str) | Q(similarity__gt=0.3))
-        .annotate(post_count=Count("posts", filter=_visible_post_filter(user)))
-        .order_by("-similarity", "-usage_count")[:limit]
-    )
-
-    return qs
-
-
-def search_categories(query_str, limit=5, user=None):
-    """Search categories by name using trigram similarity."""
-    if not query_str or not query_str.strip():
-        return Category.objects.none()
-
-    return (
-        Category.objects.annotate(similarity=TrigramSimilarity("name", query_str))
-        .filter(Q(name__icontains=query_str) | Q(similarity__gt=0.3))
-        .annotate(post_count=Count("posts", filter=_visible_post_filter(user)))
-        .order_by("-similarity", "-post_count")[:limit]
-    )
-
-
-def search_series(query_str, limit=5, user=None):
-    """Search series by title using trigram similarity."""
-    if not query_str or not query_str.strip():
-        return Series.objects.none()
-
-    return (
-        Series.objects.annotate(similarity=TrigramSimilarity("title", query_str))
-        .filter(Q(title__icontains=query_str) | Q(similarity__gt=0.3))
-        .annotate(post_count=Count("posts", filter=_visible_post_filter(user)))
-        .order_by("-similarity", "-post_count")[:limit]
-    )
-
-
-def _is_staff(user):
+def staff(user):
     return bool(user and user.is_authenticated and (user.is_staff or user.is_superuser))
 
 
-def _visible_source_filter(user=None):
-    """Q filter (on Source) limiting to sources cited in visible posts."""
-    if _is_staff(user):
-        return Q(post_citations__post__is_deleted=False)
-    return live_posts("post_citations__post__")
+def text_query(text):
+    return SearchQuery(Unaccent(Value(text)), search_type="websearch", config="english")
 
 
-def _visible_citing_post_filter(user=None):
-    """Q filter (on PostCitation) limiting to citations in visible posts."""
-    if _is_staff(user):
-        return Q(post__is_deleted=False)
-    return live_posts("post__")
+def rank(query):
+    # A plain string would turn the stored tsvector back into unweighted text.
+    return Coalesce(SearchRank(F("search_vector"), query), Value(0.0))
+
+
+def boost(*conditions):
+    return Case(
+        *(When(q, then=Value(float(weight))) for q, weight in conditions),
+        default=Value(0.0),
+    )
+
+
+def identity(term):
+    key = term.removeprefix("@")
+    doi = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", term, flags=re.I)
+    return Q(citation_key__iexact=key) | Q(doi__iexact=doi, doi__gt="")
+
+
+def match_sources(qs, term):
+    """The caller supplies the visibility boundary, including the Library's."""
+    parsed = parse_query(term)
+    raw = parsed.plain
+    query = text_query(term)
+    exact = identity(raw) if raw and not term.startswith("-") else Q(pk__isnull=True)
+    match = Q(search_vector=query)
+    if raw and (parsed.simple or term == f'"{raw}"'):
+        match |= (
+            exact
+            | Q(title__unaccent__icontains=raw)
+            | Q(container_title__unaccent__icontains=raw)
+        )
+        if key := raw.removeprefix("@"):
+            match |= Q(citation_key__icontains=key)
+    return qs.filter(match).annotate(
+        search_rank=rank(query)
+        + boost(
+            (exact, 12),
+            (Q(title__unaccent__iexact=raw), 8),
+            (Q(title__unaccent__icontains=raw), 2),
+        )
+    )
+
+
+def source_rows(term, user, filters):
+    visible = (
+        Q(post_citations__post__is_deleted=False)
+        if staff(user)
+        else live_posts("post_citations__post__")
+    )
+    qs = Source.objects.filter(visible).annotate(
+        cited_count=Count("post_citations", distinct=True)
+    )
+    if author := filters.get("source_author"):
+        qs = qs.alias(names=Cast("authors", TextField()))
+        for part in author.split():
+            qs = qs.filter(names__unaccent__icontains=part)
+    if year := filters.get("source_year"):
+        qs = qs.filter(**{"issued_date__date-parts__0__0": year})
+    if venue := filters.get("venue"):
+        qs = qs.filter(container_title__unaccent__icontains=venue)
+    if kind := filters.get("type"):
+        qs = qs.filter(source_type=kind)
+    if minimum := filters.get("min_cited"):
+        qs = qs.filter(cited_count__gte=minimum)
+    if term:
+        return match_sources(qs, term)
+    return qs.annotate(search_rank=Value(0.0))
 
 
 def search_sources(query_str, limit=5, user=None):
-    """
-    Search the bibliography source library.
-
-    Only sources cited in at least one visible post are returned — the
-    uncited library is private (admin-only). Full-text search runs against
-    Source.search_vector with an icontains fallback for unindexed rows.
-    """
     if not query_str or not query_str.strip():
         return Source.objects.none()
-
-    visible = _visible_source_filter(user)
-    query = SearchQuery(query_str, search_type="websearch", config="english")
-
-    return (
-        Source.objects.filter(visible)
-        .filter(
-            Q(search_vector=query)
-            | Q(doi__iexact=query_str.removeprefix("https://doi.org/"))
-            | Q(citation_key__icontains=query_str)
-            | Q(title__icontains=query_str)
-            | Q(container_title__icontains=query_str)
-        )
-        .annotate(
-            rank=Coalesce(SearchRank("search_vector", query), Value(0.0)),
-            cited_count=Count("post_citations", filter=visible, distinct=True),
-        )
-        .order_by("-rank", "-cited_count", "-created_at")[:limit]
-    )
-
-
-def search_pages(query_str, limit=3):
-    """Search active pages by title and content."""
-    if not query_str or not query_str.strip():
-        return Page.objects.none()
-
-    return Page.objects.filter(is_active=True).filter(
-        Q(title__icontains=query_str) | Q(content__icontains=query_str)
+    return source_rows(query_str.strip(), user, {}).order_by(
+        "-search_rank", "-cited_count", "pk"
     )[:limit]
 
 
-def get_facets(base_queryset):
-    """Aggregate facets from a filtered post queryset."""
-    # Tags: top 15 by count
-    tags = (
-        Tag.objects.active()
-        .filter(posts__in=base_queryset)
-        .annotate(count=Count("posts", filter=Q(posts__in=base_queryset)))
-        .filter(count__gt=0)
-        .order_by("-count")[:15]
+def filtered_posts(parsed, filters, user):
+    qs = Post.objects.all() if staff(user) else Post.objects.published().public()
+    fields = parsed.fields
+    for title in fields.get("title", []):
+        qs = qs.filter(title__unaccent__icontains=title)
+    for key in fields.get("cites", []):
+        qs = qs.filter(citations__source__in=Source.objects.filter(identity(key)))
+    for label in fields.get("category", []):
+        qs = qs.filter(
+            Q(categories__name__unaccent__iexact=label)
+            | Q(categories__slug__iexact=label)
+        )
+    for label in fields.get("series", []):
+        qs = qs.filter(
+            Q(series__title__unaccent__icontains=label) | Q(series__slug__iexact=label)
+        )
+    if tags := fields.get("tag"):
+        slugs = resolve_tag_aliases(tags)
+        if not slugs:
+            return Post.objects.none(), True
+        qs = qs.filter(tags__slug__in=slugs)
+    authors = fields.get("author", []) + (
+        [filters["author"]] if filters.get("author") else []
+    )
+    for name in authors:
+        people = (
+            get_user_model()
+            .objects.alias(
+                byline=Coalesce(
+                    NullIf(
+                        Trim(Concat("first_name", Value(" "), "last_name")), Value("")
+                    ),
+                    "username",
+                )
+            )
+            .filter(byline__unaccent__icontains=name)
+        )
+        qs = qs.filter(Q(author__in=people) | Q(co_authors__in=people))
+    for key, column in {
+        "tags": "tags__slug__in",
+        "categories": "categories__slug__in",
+        "completion": "completion_status__in",
+        "series": "series__slug__in",
+        "year": "published_at__year",
+    }.items():
+        if key in filters:
+            qs = qs.filter(**{column: filters[key]})
+    if start := filters.get("date_from"):
+        qs = qs.filter(
+            published_at__gte=timezone.make_aware(datetime.combine(start, time.min))
+        )
+    if end := filters.get("date_to"):
+        qs = qs.filter(
+            published_at__lt=timezone.make_aware(
+                datetime.combine(end + timedelta(days=1), time.min)
+            )
+        )
+    # Keep joins out of the ranking, counts and facets.
+    if fields or filters:
+        qs = Post.objects.filter(pk__in=qs.order_by().values("pk"))
+    return qs, False
+
+
+def article_rows(base, parsed):
+    if not parsed.tokens:
+        return base.annotate(search_rank=Value(0.0))
+    raw = parsed.plain
+    query = text_query(parsed.fulltext_query)
+    match = Q(search_vector=query, render_pending=False)
+    if parsed.simple and raw:
+        # Allow title prefixes, tag synonyms and citation keys before a full word is typed.
+        match |= Q(title__unaccent__icontains=raw)
+        match |= Q(tags__is_active=True, tags__aliases__alias__unaccent__iexact=raw)
+        match |= Q(citations__source__in=Source.objects.filter(identity(raw)))
+        if " " in raw:
+            match |= Q(title__unaccent__icontains=raw.replace(" ", ""))
+    qs = base.filter(pk__in=base.filter(match).order_by().values("pk"))
+    return qs.annotate(
+        search_rank=rank(query)
+        + boost(
+            (Q(title__unaccent__iexact=raw), 9), (Q(title__unaccent__icontains=raw), 4)
+        )
     )
 
-    # Categories with counts
-    categories = (
-        Category.objects.filter(posts__in=base_queryset)
-        .annotate(count=Count("posts", filter=Q(posts__in=base_queryset)))
-        .filter(count__gt=0)
-        .order_by("-count")
+
+def topic_rows(model, column, raw, user):
+    visible = Q(posts__is_deleted=False) if staff(user) else live_posts("posts__")
+    qs = model.objects.active() if model is Tag else model.objects.all()
+    match = Q(**{column + "__unaccent__icontains": raw})
+    if model is Tag:
+        match |= Q(aliases__alias__unaccent__icontains=raw)
+    return (
+        qs.filter(visible)
+        .filter(match)
+        .annotate(
+            post_count=Count("posts", distinct=True),
+            search_rank=boost((Q(**{column + "__unaccent__iexact": raw}), 1.0))
+            + Value(0.1),
+        )
     )
 
-    # Years from published_at
-    years = (
-        base_queryset.filter(published_at__isnull=False)
-        .annotate(year=ExtractYear("published_at"))
-        .values("year")
-        .annotate(count=Count("id"))
-        .order_by("-year")
-    )
 
-    # Series with counts
-    series = (
-        Series.objects.filter(posts__in=base_queryset)
-        .annotate(count=Count("posts", filter=Q(posts__in=base_queryset)))
-        .filter(count__gt=0)
-        .order_by("-count")
-    )
+def get_facets(base):
+    ids = base.order_by().values("pk")
 
-    # Completion statuses with counts
-    completion_statuses = (
-        base_queryset.values("completion_status")
-        .annotate(count=Count("id"))
-        .filter(count__gt=0)
-        .order_by("-count")
-    )
+    def options(model, field):
+        qs = model.objects.active() if model is Tag else model.objects.all()
+        return list(
+            qs.filter(posts__in=ids)
+            .values(field, "slug")
+            .annotate(count=Count("posts", distinct=True))
+            .order_by("-count", field)[:30]
+        )
 
     return {
-        "tags": [{"name": t.name, "slug": t.slug, "count": t.count} for t in tags],
-        "categories": [
-            {"name": c.name, "slug": c.slug, "count": c.count} for c in categories
-        ],
-        "series": [
-            {"title": s.title, "slug": s.slug, "count": s.count} for s in series
-        ],
-        "years": [{"year": y["year"], "count": y["count"]} for y in years],
+        "tags": options(Tag, "name"),
+        "categories": options(Category, "name"),
+        "series": options(Series, "title"),
+        "years": list(
+            base.filter(published_at__isnull=False)
+            .values(year=ExtractYear("published_at"))
+            .annotate(count=Count("pk"))
+            .order_by("-year")
+        ),
         "completion_statuses": [
-            {"status": cs["completion_status"], "count": cs["count"]}
-            for cs in completion_statuses
+            {"status": row["completion_status"], "count": row["count"]}
+            for row in base.values("completion_status")
+            .annotate(count=Count("pk"))
+            .order_by("-count")
         ],
     }
+
+
+def page_ids(queries, scope, sort, offset, limit):
+    # One globally paginated list. Only project IDs and order keys in the UNION.
+    rows = []
+    for group in SCOPES[scope]:
+        if group not in queries:
+            continue
+        name = "name" if group in {"tags", "categories"} else "title"
+        order = {
+            "score": Cast("search_rank", FloatField()),
+            "alphabetical": Lower(name),
+            "kind": Value(group),
+        }
+        if sort.startswith("date-"):
+            order["pub"] = (
+                F("published_at")
+                if group == "posts"
+                else Value(None, output_field=Post._meta.get_field("published_at"))
+            )
+        if sort == "cited":
+            order["mentions"] = F("cited_count") if group == "sources" else Value(0)
+        rows.append(queries[group].order_by().values("pk", **order))
+    if not rows:
+        return []
+    ordering = {
+        "title": ["alphabetical"],
+        "date-newest": [F("pub").desc(nulls_last=True)],
+        "date-oldest": [F("pub").asc(nulls_last=True)],
+        "cited": ["-mentions"],
+    }.get(sort, [])
+    combined = rows[0].union(*rows[1:], all=True) if len(rows) > 1 else rows[0]
+    return list(
+        combined.order_by(*ordering, "-score", "kind", "alphabetical", "pk")[
+            offset : offset + limit
+        ]
+    )
+
+
+def citations_for(sources, user, quick):
+    by_key = {s.pk: [] for s in sources}
+    if not by_key:
+        return by_key
+    qs = PostCitation.objects.filter(source_id__in=by_key)
+    if not staff(user):
+        qs = qs.filter(live_posts("post__"))
+    fields = ["source_id", "post__slug", "post__title", "source__citation_key"]
+    if not quick:
+        fields.extend(
+            [
+                "post__search_document__occurrences",
+                "post__render_pending",
+                "post__search_document__generation",
+                "post__render_generation",
+            ]
+        )
+    qs = qs.order_by("source_id", "-post__published_at", "pk")
+    if quick:
+        qs = qs.distinct("source_id")
+    for row in qs.values(*fields):
+        key = row["source__citation_key"]
+        url = reverse("post-detail", args=[row["post__slug"]])
+        entries = by_key[row["source_id"]]
+        targets = (
+            []
+            if quick
+            or row["post__render_pending"]
+            or row["post__search_document__generation"]
+            != row["post__render_generation"]
+            else (row["post__search_document__occurrences"] or {}).get(key, [])
+        )
+        entries.append(
+            dict(
+                title=row["post__title"],
+                url=url + "#ref-" + key,
+                links=[url + "#" + quote(t, safe="") for t in targets],
+            )
+        )
+    return by_key
+
+
+def serialize(group, obj, parsed, quick, citations):
+    terms = parsed.fields.get("source", []) + parsed.terms
+    raw = fold(" ".join(terms))
+    title = obj.name if group in {"tags", "categories"} else obj.title
+    data = dict(
+        group=group,
+        label=GROUPS[group],
+        title=title,
+        marked_title=highlight(title, terms + parsed.fields.get("title", [])),
+        rank=round(float(obj.search_rank), 4),
+    )
+    if group == "posts":
+        links = (
+            []
+            if quick
+            else passage_links(obj, getattr(obj, "search_document", None), terms)
+        )
+        reason = (
+            "Title"
+            if raw and raw in fold(title)
+            else links[0]["kind"]
+            if links
+            else "Title"
+            if parsed.fields.get("title")
+            else "Byline"
+            if parsed.fields.get("author")
+            else "Citation"
+            if parsed.fields.get("cites")
+            else "Article"
+        )
+        data.update(
+            slug=obj.slug,
+            url=obj.get_absolute_url(),
+            target=destination(obj.get_absolute_url(), terms),
+            reason=reason,
+            passages=links,
+            snippet=links[0]["snippet"]
+            if links
+            else highlight((obj.subtitle or obj.description or "")[:210], terms),
+            published_at=obj.published_at.isoformat() if obj.published_at else None,
+            completion_status=obj.completion_status,
+            reading_time=obj.reading_time_minutes,
+            series=dict(
+                title=obj.series.title,
+                slug=obj.series.slug,
+                url=obj.series.get_absolute_url(),
+            )
+            if obj.series_id
+            else None,
+        )
+        if not quick:
+            data.update(
+                tags=[
+                    dict(name=t.name, slug=t.slug)
+                    for t in obj.tags.all()
+                    if t.is_active
+                ],
+                categories=[
+                    dict(name=t.name, slug=t.slug) for t in obj.categories.all()
+                ],
+            )
+    elif group == "sources":
+        citing = citations[obj.pk]
+        if not citing:
+            return
+        reason = "Source"
+        if raw and raw.removeprefix("@") == obj.citation_key:
+            reason = "Citation key"
+        elif obj.doi and raw.endswith(obj.doi.lower()):
+            reason = "DOI"
+        elif raw and any(
+            raw
+            in fold(
+                " ".join(
+                    str(person.get(k) or "") for k in ("given", "family", "literal")
+                )
+            )
+            for person in (obj.authors or [])
+            if isinstance(person, dict)
+        ):
+            reason = "Cited author"
+        elif raw and raw in fold(obj.container_title or ""):
+            reason = "Venue"
+        data.update(
+            reason=reason,
+            author=obj.first_author,
+            year=obj.year,
+            type=obj.get_source_type_display(),
+            venue=obj.container_title,
+            citation_key=obj.citation_key,
+            library_url=reverse("source-detail", args=[obj.citation_key]),
+            url=citing[0]["url"],
+            cited_count=obj.cited_count,
+            citing=citing,
+        )
+    elif group == "pages":
+        data.update(
+            slug=obj.slug,
+            url="/" if obj.slug == "home-intro" else "/" + obj.slug + "/",
+            title=obj.title or obj.slug,
+        )
+    else:
+        data.update(
+            url=obj.get_absolute_url(),
+            slug=obj.slug,
+            post_count=obj.post_count,
+            description=(obj.description or "")[:200],
+        )
+        if group != "series":
+            data["name"] = title
+    return data
 
 
 def build_search_results(
-    query_string, filters=None, sort="relevance", limit=20, offset=0, user=None
+    query_string,
+    filters=None,
+    sort="relevance",
+    limit=20,
+    offset=0,
+    user=None,
+    scope="all",
+    quick=False,
 ):
-    """
-    Orchestrator: parses query, runs all sub-searches, assembles response dict.
-
-    Falls back to fuzzy search if full-text returns 0 posts.
-    """
+    filters = filters or {}
     parsed = parse_query(query_string)
-
-    if parsed.is_empty and not filters:
-        return {
-            "query": query_string,
-            "total": 0,
-            "results": {
-                "posts": [],
-                "tags": [],
-                "categories": [],
-                "series": [],
-                "sources": [],
-                "pages": [],
-            },
-            "facets": {
-                "tags": [],
-                "categories": [],
-                "series": [],
-                "years": [],
-                "completion_statuses": [],
-            },
-            "did_you_mean": None,
-        }
-
-    # Run post search
-    post_results, total, unsliced_qs = search_posts(
-        parsed, filters, sort, limit, offset, user
-    )
-
-    did_you_mean = None
-    if total == 0 and parsed.fulltext_query.strip():
-        term = parsed.fulltext_query
-        candidates = _apply_filters(_base_post_queryset(user), parsed, filters or {})
-        fuzzy = candidates.annotate(rank=TrigramSimilarity("title", term)).filter(
-            rank__gt=0.15
+    scoped = parsed.fields.get("source")
+    fields = set(parsed.fields) - {"source"}
+    source_term = " ".join([*(scoped or []), parsed.fulltext_query]).strip()
+    has_query = bool(query_string.strip())
+    articles = bool(fields or parsed.tokens or filters.keys() - SOURCE_FILTERS)
+    sources = bool(source_term or SOURCE_FILTERS.intersection(filters))
+    groups = {key: [] for key in GROUPS}
+    counts = dict.fromkeys(GROUPS, 0)
+    queries = {}
+    suggestion = None
+    unknown = False
+    if articles and not scoped and (not quick or scope in ("all", "articles")):
+        base, unknown = filtered_posts(parsed, filters, user)
+        posts = article_rows(base, parsed)
+        term = parsed.plain
+        if (
+            parsed.simple
+            and len(term) >= 3
+            and not unknown
+            and not re.search(r"[@/:]", term)
+            and not posts.exists()
+        ):
+            fuzzy = base.annotate(
+                search_rank=TrigramSimilarity(Unaccent("title"), fold(term))
+            ).filter(search_rank__gt=0.18)
+            suggestion = (
+                fuzzy.order_by("-search_rank", "pk")
+                .values_list("title", flat=True)
+                .first()
+            )
+            if suggestion:
+                posts = fuzzy
+        if not unknown:
+            queries["posts"] = posts
+    if sources and not fields:
+        queries["sources"] = source_rows(source_term, user, filters)
+    if (
+        has_query
+        and not parsed.fields
+        and parsed.plain
+        and (parsed.simple or parsed.fulltext_query == f'"{parsed.plain}"')
+    ):
+        for key, model, column in [
+            ("tags", Tag, "name"),
+            ("categories", Category, "name"),
+            ("series", Series, "title"),
+        ]:
+            queries[key] = topic_rows(model, column, parsed.plain, user)
+        queries["pages"] = (
+            Page.objects.filter(is_active=True, slug__in=("home-intro", "about"))
+            .filter(
+                Q(title__unaccent__icontains=parsed.plain)
+                | Q(content__unaccent__icontains=parsed.plain)
+            )
+            .annotate(search_rank=boost((Q(title__unaccent__iexact=parsed.plain), 5)))
         )
-        if fuzzy.exists():
-            unsliced_qs = _order(fuzzy, sort, True)
-            did_you_mean = unsliced_qs.first().title
-        else:
-            unsliced_qs = _order(
-                candidates.filter(
-                    Q(content_markdown__icontains=term) | Q(title__icontains=term)
-                ),
-                sort,
-                False,
-            )
-        total = unsliced_qs.count()
-        post_results = unsliced_qs[offset : offset + limit]
-
-    posts_data = []
-    source = post_results
-    for post in source:
-        post_data = {
-            "title": post.title,
-            "slug": post.slug,
-            "url": post.get_absolute_url(),
-            "snippet": _clean_snippet(getattr(post, "snippet", "")),
-            "published_at": (
-                post.published_at.isoformat() if post.published_at else None
-            ),
-            "tags": [{"name": t.name, "slug": t.slug} for t in post.tags.all()],
-            "categories": [
-                {"name": c.name, "slug": c.slug} for c in post.categories.all()
-            ],
-            "series": (
-                {
-                    "title": post.series.title,
-                    "slug": post.series.slug,
-                    "url": post.series.get_absolute_url(),
-                }
-                if post.series_id
-                else None
-            ),
-            "completion_status": post.completion_status,
-            "reading_time": post.reading_time_minutes,
-            "rank": round(float(getattr(post, "rank", 0)), 4),
-        }
-        posts_data.append(post_data)
-
-    # Search tags, categories, series, and pages (only for first page)
-    raw_query = parsed.fulltext_query.strip() or query_string.strip()
-    tags_data = []
-    categories_data = []
-    series_data = []
-    sources_data = []
-    pages_data = []
-    if offset == 0 and raw_query:
-        for tag in search_tags(raw_query, limit=5, user=user):
-            tags_data.append(
-                {
-                    "name": tag.name,
-                    "slug": tag.slug,
-                    "url": f"/tags/{tag.slug}/",
-                    "description": tag.description[:200] if tag.description else "",
-                    "post_count": getattr(tag, "post_count", tag.usage_count),
-                }
-            )
-
-        for cat in search_categories(raw_query, limit=5, user=user):
-            categories_data.append(
-                {
-                    "name": cat.name,
-                    "slug": cat.slug,
-                    "url": cat.get_absolute_url(),
-                    "description": cat.description[:200] if cat.description else "",
-                    "post_count": getattr(cat, "post_count", 0),
-                }
-            )
-
-        for s in search_series(raw_query, limit=5, user=user):
-            series_data.append(
-                {
-                    "title": s.title,
-                    "slug": s.slug,
-                    "url": s.get_absolute_url(),
-                    "description": s.description[:200] if s.description else "",
-                    "post_count": getattr(s, "post_count", 0),
-                }
-            )
-
-        source_hits = list(search_sources(raw_query, limit=5, user=user))
-        if source_hits:
-            # Keep the direct reference target alongside the library record.
-            citing_post = {}
-            citations = (
-                PostCitation.objects.filter(source__in=source_hits)
-                .filter(_visible_citing_post_filter(user))
-                .select_related("post")
-                .order_by(F("post__published_at").desc(nulls_last=True))
-            )
-            for pc in citations:
-                citing_post.setdefault(pc.source_id, pc.post)
-            for src in source_hits:
-                post = citing_post.get(src.pk)
-                if not post:
-                    continue
-                sources_data.append(
-                    {
-                        "citation_key": src.citation_key,
-                        "title": src.title,
-                        "author": src.first_author,
-                        "year": src.year,
-                        "type": src.get_source_type_display(),
-                        "url": f"{post.get_absolute_url()}#ref-{src.citation_key}",
-                        "library_url": f"/library/source/{src.citation_key}/",
-                        "cited_count": getattr(src, "cited_count", 0),
-                    }
-                )
-
-        for page in search_pages(raw_query, limit=3):
-            pages_data.append(
-                {
-                    "title": page.title or page.slug,
-                    "slug": page.slug,
-                    "url": _page_url(page.slug),
-                }
-            )
-
-    # Get facets from the base queryset (before pagination)
     facets = {
-        "tags": [],
-        "categories": [],
-        "series": [],
-        "years": [],
-        "completion_statuses": [],
+        key: []
+        for key in ("tags", "categories", "series", "years", "completion_statuses")
     }
-    if total > 0:
-        facets = get_facets(unsliced_qs)
-
-    return {
-        "query": query_string,
-        "total": total,
-        "results": {
-            "posts": posts_data,
-            "tags": tags_data,
-            "categories": categories_data,
-            "series": series_data,
-            "sources": sources_data,
-            "pages": pages_data,
-        },
-        "facets": facets,
-        "did_you_mean": did_you_mean,
-    }
+    if not quick:
+        for key, qs in queries.items():
+            counts[key] = qs.count()
+        if counts["posts"] and scope in ("all", "articles"):
+            facets = get_facets(queries["posts"])
+    totals = {key: sum(counts[k] for k in groupset) for key, groupset in SCOPES.items()}
+    if quick:
+        offset, limit = 0, 5
+    rows = page_ids(queries, scope, sort, offset, limit + int(quick))
+    more = len(rows) > limit if quick else offset + limit < totals[scope]
+    rows = rows[:limit]
+    objects = {}
+    for key, qs in queries.items():
+        ids = [r["pk"] for r in rows if r["kind"] == key]
+        if not ids:
+            continue
+        if key == "posts":
+            qs = qs.select_related("series").defer(
+                "content_markdown",
+                "content_html_cached",
+                "abstract_html",
+                "search_vector",
+            )
+            if not quick:
+                qs = qs.select_related("search_document").prefetch_related(
+                    "tags", "categories"
+                )
+        if key == "sources":
+            qs = qs.defer("search_vector", "zotero_raw", "csl_json")
+        objects[key] = {obj.pk: obj for obj in qs.filter(pk__in=ids)}
+    citations = citations_for(objects.get("sources", {}).values(), user, quick)
+    items = []
+    for row in rows:
+        group = row["kind"]
+        obj = objects[group].get(row["pk"])
+        if obj is None:
+            continue
+        data = serialize(group, obj, parsed, quick, citations)
+        if data:
+            items.append(data)
+            groups[group].append(data)
+    if quick:
+        counts = {k: len(v) for k, v in groups.items()}
+        totals = {key: sum(counts[k] for k in subset) for key, subset in SCOPES.items()}
+    return dict(
+        query=query_string,
+        total=counts["posts"],
+        scope=scope,
+        counts=counts,
+        totals=totals,
+        items=items,
+        results=groups,
+        facets=facets,
+        did_you_mean=suggestion if scope in ("all", "articles") else None,
+        unknown_tag=unknown,
+        quick=quick,
+        counts_exact=not quick,
+        truncated=None if quick else {k: counts[k] > len(v) for k, v in groups.items()},
+        has_more=more,
+        offset=offset,
+        limit=limit,
+    )

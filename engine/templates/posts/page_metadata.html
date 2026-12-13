@@ -1,4 +1,4 @@
-{% load tooltip_tags %}
+{% load gauge_tags tooltip_tags %}
 {% block page-metadata %}
   <div class="markdownBody" id="page-metadata">
     {# Tags #}
@@ -25,33 +25,42 @@
     <div class="page-metadata-fields">
       {# Author: if published #}
       {% if post.author %}<span class="page-author">{{ byline|join:", " }}</span>{% endif %}
-      {# Date range: published to updated #}
-      {% if post.published_at %}
-        <span class="page-date-range">
-          {% tooltip position="top" theme="dark" %}
-          <time datetime="{{ post.published_at|date:'c' }}">{{ post.published_at|date:"j M Y" }}</time>
-          {% tooltip_content %}
-          The date this post was published.
+    {% if post.published_at %}
+      <span class="page-date-range">
+        {% tooltip position="top" theme="dark" %}
+          <time datetime="{{ post.published_at|date:'c' }}">{{ post.published_at|date:"j M Y" }}</time>{% if show_updated %} – <time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"j M Y" }}</time>{% endif %}
+        {% tooltip_content %}
+          Published {{ post.published_at|date:"j F Y" }}{% if show_updated %}<br>Updated {{ post.updated_at|date:"j F Y" }}{% endif %}
         {% endtooltip %}
-        {% if show_updated %}
-          –
+        {% if post.visibility == "public" and post.is_published %}
+          <span class="history-divider" aria-hidden="true"></span>
           {% tooltip position="top" theme="dark" %}
-          <time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"j M Y" }}</time>
+            <a class="publication-history" href="{% url 'article-history' post.slug %}" aria-label="Publication history">
+              <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3.5V8h4.5M2.5 8A7.5 7.5 0 1 1 3 13.5M10 5.8V10l3 1.8"/>
+              </svg>
+            </a>
           {% tooltip_content %}
-          The date this post was last updated.
-        {% endtooltip %}
-      {% endif %}
-    </span>
-  {% endif %}
+            View publication history
+          {% endtooltip %}
+        {% endif %}
+      </span>
+    {% endif %}
   {# Status #}
   <span class="page-status">
     {% tooltip position="top" theme="dark" %}
     <span class="completion-status{% if post.completion_status == 'finished' %} is-complete{% endif %}"><em>{{ post.completion_status_label|lower }}</em></span>
     {% tooltip_content %}
-    {{ post.completion_status_label|lower }}{% if post.word_count %} · {{ post.word_count|floatformat:0 }} words{% endif %}{% if post.reading_time_minutes %} · {{ post.reading_time_minutes }} min read{% endif %}
+    Article status · {{ post.completion_status_label|lower }}
   {% endtooltip %}
 </span>
-<span class="reading-time" aria-label="{{ post.reading_time_minutes }} minute read">{{ post.reading_time_minutes }} min<span class="read-label"> read</span></span>
+<span class="reading-time">
+  {% tooltip position="top" theme="dark" %}
+    {{ post.reading_time_minutes }} min<span class="read-label"> read</span>
+  {% tooltip_content %}
+    {{ post.reading_time_minutes }} minute{{ post.reading_time_minutes|pluralize }} to read{% if post.word_count %} · {{ post.word_count|floatformat:0 }} words{% endif %}.
+  {% endtooltip %}
+</span>
 {% if citations_count > 0 %}
   <span class="page-bibliography">
     {% tooltip position="top" theme="dark" %}
@@ -67,8 +76,21 @@
 </span>
 {% endif %}
 </div>
-{% if post.categories.exists or not toc_nodes and backlinks_count or not toc_nodes and similar_posts_count %}
 <div class="article-context">
+  <span class="article-ratings" role="group" aria-label="Author’s ratings">
+    {% tooltip position="top" theme="dark" %}
+      Certainty {% gauge post.certainty 28 "" "mono" %}
+    {% tooltip_content %}
+      <strong>{{ post.certainty }} out of 10</strong><br>
+      How confident the author is that the article’s facts are accurate and its conclusions are sound.
+    {% endtooltip %}
+    {% tooltip position="top" theme="dark" %}
+      Importance {% gauge post.importance 28 "" "mono" %}
+    {% tooltip_content %}
+      <strong>{{ post.importance }} out of 10</strong><br>
+      How much impact the author believes this topic has on the wider public.
+    {% endtooltip %}
+  </span>
 {# Categories #}
 {% if post.categories.exists %}
 <span class="page-categories">
@@ -110,7 +132,6 @@
 </span>
 {% endif %}
 </div>
-{% endif %}
 {% if post.correction %}<aside class="correction"><strong>Correction</strong> {{ post.correction|linebreaksbr }}</aside>{% endif %}
 {# Series #}
 {% if post.series %}

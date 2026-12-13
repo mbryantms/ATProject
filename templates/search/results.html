@@ -1,0 +1,99 @@
+{% if invalid %}
+  <p role="alert">Check your dates and filters. Use up to 256 characters and 40 words.</p>
+  <a href="{% url 'search' %}">Clear search</a>
+{% else %}
+{% if not quick %}
+<input type="hidden" name="scope" value="{{ scope }}">
+{% if params.limit != 20 %}<input type="hidden" name="limit" value="{{ params.limit }}">{% endif %}
+{% if searched %}
+<nav class="find-tabs" aria-label="Search within">
+  {% for key,label,count,href in tabs %}
+  <a href="{{ href }}" data-find-url {% if scope == key %}aria-current="page"{% endif %}>{{ label }} <span>{{ count }}</span></a>
+  {% endfor %}
+</nav>
+{% endif %}
+<div class="find-options">
+  <details class="find-filters">
+    <summary>Filters{% if active %} ({{ active|length }}){% endif %}</summary>
+    <div class="find-drawer">
+      <fieldset>
+        <legend>Articles</legend>
+        <label>Author<input type="text" name="author" value="{{ params.author }}"></label>
+        <label>Tag<input name="tags" list="find-tags" value="{{ params.tags }}" placeholder="Tag slug"></label>
+        <datalist id="find-tags">{% for t in search_results.facets.tags %}<option value="{{ t.slug }}">{{ t.name }} ({{ t.count }})</option>{% endfor %}</datalist>
+        <label>Category<input name="categories" list="find-categories" value="{{ params.categories }}" placeholder="Category slug"></label>
+        <datalist id="find-categories">{% for c in search_results.facets.categories %}<option value="{{ c.slug }}">{{ c.name }} ({{ c.count }})</option>{% endfor %}</datalist>
+        <label>Series<input name="series" list="find-series" value="{{ params.series }}" placeholder="Series slug"></label>
+        <datalist id="find-series">{% for s in search_results.facets.series %}<option value="{{ s.slug }}">{{ s.title }} ({{ s.count }})</option>{% endfor %}</datalist>
+        <label>Status<select name="completion"><option value="">Any status</option>{% for key,label in statuses %}<option value="{{ key }}" {% if key == params.completion %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Article year<input type="number" name="year" min="2" max="9998" list="find-years" value="{{ params.year }}"></label>
+        <datalist id="find-years">{% for y in search_results.facets.years %}<option value="{{ y.year }}">{{ y.count }} article{{ y.count|pluralize }}</option>{% endfor %}</datalist>
+        <label>From<input type="date" name="date_from" value="{{ params.date_from }}"></label>
+        <label>Through<input type="date" name="date_to" value="{{ params.date_to }}"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Sources</legend>
+        <label>Cited author<input name="source_author" value="{{ params.source_author }}"></label>
+        <label>Source year<input type="number" name="source_year" min="2" max="9998" value="{{ params.source_year }}"></label>
+        <label>Venue<input name="venue" value="{{ params.venue }}"></label>
+        <label>Type<select name="type"><option value="">All types</option>{% for key,label in types %}<option value="{{ key }}" {% if key == params.type %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>Cited in at least<input type="number" name="min_cited" min="1" max="1000000" value="{{ params.min_cited }}" placeholder="Articles"></label>
+      </fieldset>
+      <div class="find-actions"><button type="submit">Apply filters</button><a data-find-url href="{{ reset_filters }}">Reset filters</a></div>
+    </div>
+  </details>
+  {% if searched %}<details class="find-help">
+    <summary>Search tips</summary>
+    <div class="find-drawer">{% include "search/tips.html" %}</div>
+  </details>{% endif %}
+  <label class="find-sort">Sort <select name="sort">{% for key,label in sorts.items %}<option value="{{ key }}" {% if key == params.sort %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+</div>
+{% if active %}<div class="find-active">{% for label,value,href in active %}<a href="{{ href }}" data-find-url aria-label="Remove {{ label }} {{ value }}">{{ label }} · {{ value }} ×</a>{% endfor %}</div>{% endif %}
+{% endif %}
+{% if search_results.unknown_tag %}
+  <p>That tag or alias is unknown. <a href="{{ reset }}" data-find-url>Clear query</a></p>
+{% elif not searched %}
+  {% include "search/tips.html" %}
+{% else %}
+{% if corrections_url %}<p class="find-notice">Approximate article matches. Try <a data-find-url href="{{ corrections_url }}">{{ search_results.did_you_mean }}</a>.</p>{% endif %}
+{% if not quick and search_results.items %}<p class="find-count" data-count="{{ total }}">{{ first }}–{{ last }} of {{ total }} result{{ total|pluralize }}</p>{% endif %}
+{% for hit in search_results.items %}
+<div class="find-hit">
+  <div class="find-meta">
+    <strong>{{ hit.label }}</strong>
+    {% if hit.reason and hit.reason != hit.label %}<span>{{ hit.reason }}</span>{% endif %}
+    {% if hit.group == "posts" %}
+      {% if hit.published_at %}<span>{{ hit.published_at|slice:":10" }}</span>{% endif %}
+      <span>{{ hit.reading_time }} min</span>
+    {% elif hit.group == "sources" %}<span>{{ hit.author }}{% if hit.year %} ({{ hit.year }}){% endif %}</span><span>{{ hit.type }}</span>
+    {% elif hit.post_count %}<span>{{ hit.post_count }} article{{ hit.post_count|pluralize }}</span>{% endif %}
+  </div>
+  <a class="find-title" href="{% firstof hit.library_url hit.target hit.url %}">{% if hit.marked_title %}{{ hit.marked_title|safe }}{% else %}{{ hit.title }}{% endif %}</a>
+  {% if hit.group == "sources" %}
+    {% if not quick %}<div class="find-meta"><span>@{{ hit.citation_key }}</span>{{ hit.venue }}</div>{% endif %}
+    <div class="find-actions">
+      <a href="{{ hit.url }}">View reference</a>
+      {% if quick %}<a href="{% url 'search' %}?q=cites%3A{{ hit.citation_key|urlencode }}">Cited in {{ hit.cited_count }}</a>
+      {% else %}
+      <details><summary>Cited in {{ hit.cited_count }} article{{ hit.cited_count|pluralize }}</summary>
+       {% for c in hit.citing %}<div><a href="{{ c.url }}">{{ c.title }}</a> {% for link in c.links %}<a href="{{ link }}" aria-label="Citation {{ forloop.counter }} in {{ c.title }}">↩{{ forloop.counter }}</a> {% endfor %}</div>{% endfor %}
+      </details>
+      {% endif %}
+    </div>
+  {% elif not quick %}
+    {% if hit.snippet %}<p>{{ hit.snippet|safe }}</p>{% elif hit.description %}<p>{{ hit.description }}</p>{% endif %}
+    {% if hit.passages %}
+      <div class="find-actions"><a class="find-passage" href="{{ hit.passages.0.url }}">{{ hit.passages.0.path }} →</a>
+      {% if hit.passages|length > 1 %}
+        <details><summary>More matches</summary>{% for match in hit.passages|slice:"1:" %}<div><a href="{{ match.url }}">{{ match.path }}</a><p>{{ match.snippet|safe }}</p></div>{% endfor %}</details>
+      {% endif %}
+      </div>
+    {% endif %}
+  {% endif %}
+</div>
+{% empty %}
+<p class="find-notice">No matches{% if scope != "all" %} in {{ scope }}{% endif %}. {% if active %}<a data-find-url href="{{ reset_filters }}">Remove filters</a>{% else %}Try fewer words or a different spelling.{% endif %}</p>
+{% endfor %}
+{% if not quick %}{% if previous or following %}<nav class="find-pager" aria-label="Result pages">{% if previous %}<a href="{{ previous }}" data-find-url>← Previous</a>{% endif %}{% if following %}<a href="{{ following }}" data-find-url>Next →</a>{% endif %}</nav>{% endif %}{% endif %}
+{% endif %}
+{% endif %}

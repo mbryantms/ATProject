@@ -173,6 +173,7 @@ def source_search_vector():
     subquery, capped so the combined tsvector stays under Postgres's 1MB
     limit.
     """
+    from django.contrib.postgres.lookups import Unaccent
     from django.contrib.postgres.search import SearchVector
     from django.db.models import OuterRef, StringAgg, Subquery, Value
     from django.db.models.functions import Cast, Coalesce, Left
@@ -194,14 +195,14 @@ def source_search_vector():
     )
 
     return (
-        SearchVector("title", weight="A", config="english")
+        SearchVector(Unaccent("title"), weight="A", config="english")
         + SearchVector("citation_key", weight="A", config="english")
-        + SearchVector("container_title", weight="B", config="english")
+        + SearchVector(Unaccent("container_title"), weight="B", config="english")
         + SearchVector(
-            Cast("authors", models.TextField()), weight="B", config="english"
+            Unaccent(Cast("authors", models.TextField())), weight="B", config="english"
         )
-        + SearchVector("abstract", weight="C", config="english")
-        + SearchVector(file_text, weight="D", config="english")
+        + SearchVector(Unaccent("abstract"), weight="C", config="english")
+        + SearchVector(Unaccent(file_text), weight="D", config="english")
     )
 
 

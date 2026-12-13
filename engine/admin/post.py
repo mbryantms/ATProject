@@ -868,15 +868,17 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         elif db_field.name == "certainty":
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
             formfield.help_text = (
-                "How confident are you in the claims? 1 = highly uncertain / "
-                "speculative, 10 = confident / well-evidenced."
+                "How confident are you that the article’s facts are accurate and "
+                "its conclusions are sound? Rate from 1 (very uncertain) to "
+                "10 (very confident)."
             )
             return formfield
         elif db_field.name == "importance":
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
             formfield.help_text = (
-                "How important is this post to the archive? 1 = trivial / "
-                "ephemeral, 10 = core / canonical."
+                "How much impact does this topic have on the wider public? "
+                "Rate from 1 (limited impact) to 10 (critical or far-reaching impact). "
+                "Rate this independently of your confidence in the article."
             )
             return formfield
         elif db_field.name == "completion_status":

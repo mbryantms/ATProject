@@ -656,13 +656,7 @@ header h1 em {
   order: 1;
 }
 
-/* certainty, importance */
-#page-metadata .page-metadata-fields .page-confidence,
-#page-metadata .page-metadata-fields .page-importance {
-  order: 3;
-}
-
-/* bibliography, backlinks, similar — same row as certainty/importance */
+/* Bibliography, backlinks and related articles */
 #page-metadata .page-metadata-fields .page-bibliography,
 #page-metadata .page-metadata-fields .page-backlinks,
 #page-metadata .page-metadata-fields .page-similars {
@@ -673,12 +667,6 @@ header h1 em {
  */
 #page-metadata .page-metadata-fields .page-author {
   white-space: normal;
-}
-
-/*  Importance.
- */
-#page-metadata .page-metadata-fields .page-importance {
-  font-variant-numeric: tabular-nums;
 }
 
 /*=------------=*/
@@ -1074,6 +1062,21 @@ header h1 em {
 
 .series-nav-next {
   text-align: right;
+}
+.article-view #markdownBody .series-nav-links a {
+  padding: 0.42em 0.55em;
+  margin-inline: -0.55em;
+  background: none;
+  text-shadow: none;
+  text-decoration: none;
+}
+.article-view #markdownBody .series-nav-links a:is(:hover, :focus-visible, :active) {
+  color: var(--AT-body-text-color);
+  background-color: var(--AT-TOC-link-hover-background-color);
+}
+.article-view #markdownBody .series-nav-links a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .series-nav-direction {
@@ -5166,21 +5169,6 @@ a[data-link-icon-color]:hover {
   left: -4px;
 }
 
-/*  Certainty and Importance gauge alignment. */
-
-#page-metadata .page-metadata-fields .page-confidence,
-#page-metadata .page-metadata-fields .page-importance {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-}
-
-#page-metadata .page-metadata-fields .page-confidence svg,
-#page-metadata .page-metadata-fields .page-importance svg {
-  vertical-align: middle;
-  margin-left: 0.15em;
-}
-
 /************************************/
 /*  Staff-only visibility indicators.
  */
@@ -5316,8 +5304,15 @@ a[data-link-icon-color]:hover {
   /* The same line width for both typefaces, independent of digit widths. */
   --measure: 32em;
 }
-.reader-wide .article-view #markdownBody {
-  --measure: 100%;
+@media screen and (min-width: 1024px) {
+  html:not(.reader-narrow) .article-view #markdownBody {
+    --measure: 100%;
+  }
+}
+@media screen and (min-width: 761px) {
+  .reader-wide .article-view #markdownBody {
+    --measure: 100%;
+  }
 }
 .reader-left .article-view #markdownBody {
   --text-alignment: start;
@@ -5448,10 +5443,15 @@ a[data-link-icon-color]:hover {
 .article-view #page-metadata {
   text-align: center;
 }
+/* Center the deck as a block. Wrapped lines share one starting edge. */
 .article-view #page-metadata .page-description {
-  max-width: 32em;
+  width: fit-content;
+  max-width: min(100%, 35em);
   margin-inline: auto;
-  text-wrap: balance;
+  --text-alignment: start;
+  --text-indent: 0;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 .article-view .heading .copy-section-link-button:focus-visible {
   opacity: 1;
@@ -5758,11 +5758,71 @@ figure table.figure-data {
   text-align: start;
   line-height: 1.55;
 }
-.article-view #markdownBody > .publication-history {
-  font: 0.8rem/1.45 var(--AT-sans-serif-font-stack);
-  text-align: end;
-  text-indent: 0;
-  margin-block: 1rem;
+/* Keep the date label and the independent history action together. */
+.article-view #page-metadata .page-date-range {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.article-view #page-metadata .history-divider {
+  height: 0.92em;
+  margin-inline: 0.52em 0.12em;
+  border-inline-start: 1px solid var(--AT-TOC-border-color);
+}
+.article-view #page-metadata a.publication-history {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  vertical-align: middle;
+  color: inherit;
+  text-decoration: none;
+  background: none;
+  text-shadow: none;
+  padding: 0;
+}
+.article-view #page-metadata .tooltip {
+  box-sizing: border-box;
+  font: 0.85rem/1.45 var(--AT-serif-font-stack);
+  text-align: start;
+}
+.article-view #page-metadata .tooltip strong {
+  white-space: nowrap;
+}
+.article-view #page-metadata .tooltip-trigger:focus-visible,
+.article-view #page-metadata .tooltip-trigger a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.article-view #page-metadata .publication-history svg {
+  fill: none;
+  width: 1.08em;
+  height: 1.08em;
+  vertical-align: -0.16em;
+}
+.article-view #page-metadata .article-ratings,
+.article-ratings > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+}
+.article-view #page-metadata .article-ratings {
+  gap: 1em;
+  font: 0.82rem/1.35 var(--AT-sans-serif-font-stack);
+  font-variant-numeric: tabular-nums;
+}
+.article-ratings svg {
+  width: 1.8em;
+  height: 1.8em;
+}
+.article-ratings circle {
+  stroke-width: 2;
+}
+.article-ratings text {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 1;
 }
 
 .article-view
@@ -5801,10 +5861,23 @@ figure table.figure-data {
     padding-inline-end: 0;
   }
 }
-@media (max-width: 359px) {
+@media (max-width: 440px) {
   .article-view #page-metadata .page-metadata-fields > .page-date-range::before,
-  .article-view #page-metadata .page-metadata-fields > .reading-time::before {
+  .article-view #page-metadata .page-metadata-fields > .reading-time::before,
+  .article-view #page-metadata .page-metadata-fields > .page-bibliography::before {
     content: none;
+  }
+  .article-view
+    #page-metadata
+    .page-metadata-fields
+    > .page-date-range:has(time + time) {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 359px) {
+  .article-view #page-metadata .history-divider {
+    margin-inline: 0.28em 0;
   }
   .article-view .completion-status.is-complete em {
     position: absolute;
@@ -5817,12 +5890,13 @@ figure table.figure-data {
     content: '✓';
   }
   .article-view #page-metadata .page-metadata-fields {
-    column-gap: 0.43em;
+    column-gap: 0.32em;
   }
 }
 
 .article-view #page-metadata .article-context {
   display: flex;
+  align-items: center;
   justify-content: center;
   gap: 0.3em 1em;
   flex-wrap: wrap;

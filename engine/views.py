@@ -1114,20 +1114,9 @@ class LibraryView(SEOContextMixin, TemplateView):
 
         query = self.request.GET.get("q", "").strip()
         if query:
-            from django.db.models import TextField
-            from django.db.models.functions import Cast
+            from engine.search.service import match_sources
 
-            # authors is a JSONField — "authors__icontains" would be parsed
-            # as a key transform, so cast to text for substring matching.
-            sources = sources.annotate(
-                authors_text=Cast("authors", TextField())
-            ).filter(
-                Q(title__icontains=query)
-                | Q(doi__iexact=query.removeprefix("https://doi.org/"))
-                | Q(citation_key__icontains=query)
-                | Q(container_title__icontains=query)
-                | Q(authors_text__icontains=query)
-            )
+            sources = match_sources(sources, query[:256])
 
         source_type = self.request.GET.get("type", "").strip()
         if source_type:
@@ -1273,9 +1262,13 @@ def source_detail(request, key):
     source = get_object_or_404(Source.objects.cited_publicly(), citation_key=key)
     citations = (
         source.post_citations.filter(live_posts("post__"))
-        .select_related("post")
+        .select_related("post", "post__search_document")
         .order_by("-post__published_at")
     )
+    from engine.search.passages import occurrence_links
+
+    for citation in citations:
+        citation.links = occurrence_links(citation.post, source.citation_key)
     return render(
         request,
         "posts/source_detail.html",

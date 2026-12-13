@@ -55,6 +55,12 @@ def block_marker(
 
     soup = BeautifulSoup(html, "html.parser")
 
+    # Give direct links to cited passages a destination even without JavaScript.
+    if context.get("post"):
+        for index, link in enumerate(soup.select("a.citation[data-citation-keys]"), 1):
+            if not link.get("id"):
+                link["id"] = f"cite-occurrence-{index}"
+
     # Convert to set for faster lookups
     block_element_set: set[str] = set(block_elements)
 
