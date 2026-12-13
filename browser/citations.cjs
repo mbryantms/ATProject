@@ -15,6 +15,40 @@ const html = process.argv[2]
 <p style="margin-top:45vh"><a class="citation" href="#ref-one" data-citation-keys="one two">Smith and Taylor</a></p>
 <div style="margin-top:130vh" id="ref-one"><span class="reference-text">City Survey Records <a href="#source">Source</a></span></div>
 <div id="ref-two"><span class="reference-text">Second reference ${'X'.repeat(130)}</span></div>`;
+// Exercise the different block widths that can trigger mobile text inflation.
+async function checkArticleType(page) {
+  const result = await page.locator('#markdownBody').evaluate((body) => {
+    const sample = document.createElement('section');
+    sample.className = 'block level2';
+    sample.innerHTML = `<p>Sample</p><div class="sans-serif"><p>Sample</p></div>
+      <blockquote><p>Quote</p><blockquote><p>Nested quote</p></blockquote></blockquote>`;
+    body.append(sample);
+    const [serif, sans, quote, nested] = sample.querySelectorAll('p');
+    const size = (el) => parseFloat(getComputedStyle(el).fontSize);
+    const widths = Array.from(
+      sample.children,
+      (el) => el.getBoundingClientRect().width,
+    );
+    const values = {
+      adjust: getComputedStyle(quote).textSizeAdjust,
+      body: size(body),
+      serif: size(serif),
+      sans: size(sans),
+      quote: size(quote),
+      nested: size(nested),
+      widths,
+    };
+    sample.remove();
+    return values;
+  });
+  assert.equal(result.adjust, '100%');
+  assert.equal(result.serif, result.body);
+  assert.equal(result.sans, result.serif);
+  assert.ok(Math.abs(result.quote - 0.95 * result.serif) < 0.1);
+  assert.equal(result.nested, result.quote);
+  assert.ok(Math.max(...result.widths) - Math.min(...result.widths) < 1);
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
@@ -191,6 +225,7 @@ async function run() {
             .count(),
           0,
         );
+        await checkArticleType(p);
         const settings = p.locator('#sidebar .reader-trigger');
         assert.equal(await p.locator('.reading-options').isVisible(), false);
         await settings.click();
@@ -206,6 +241,8 @@ async function run() {
           if (await button.isVisible()) {
             await button.click();
             assert.equal(await button.getAttribute('aria-pressed'), 'true');
+            if (name === 'reader-large' || name === 'reader-wide')
+              await checkArticleType(p);
             assert.ok(
               await p.evaluate(
                 () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -290,6 +327,32 @@ async function run() {
         await p.locator('.return-citation').first().click();
         await link.click();
         assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
+      }
+      if (process.argv[2]) {
+        // A clipped main element can mask a footer wider than the viewport.
+        await p.evaluate(() =>
+          window.scrollTo(0, document.documentElement.scrollHeight),
+        );
+        await p.evaluate(
+          () =>
+            new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            ),
+        );
+        const clipped = await p.locator('.footer-nav a').evaluateAll((links) => {
+          if (!links.length) return ['missing footer'];
+          return links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2,
+              );
+              return box.left < 0 || box.right > innerWidth + 1 || !link.contains(hit);
+            })
+            .map((link) => link.textContent);
+        });
+        assert.deepEqual(clipped, [], 'Footer links clipped or covered at ' + width);
       }
       assert.deepEqual(errors, []);
       console.log(width, 'passed 6 theme combinations, Escape, keyboard and anchor');

@@ -78,6 +78,13 @@ html,
   font-size: var(--reader-root);
 }
 
+/* Keep mobile browsers from enlarging individual blocks after rotation.
+   Preserve browser zoom, the user's default size and the Aa controls. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /*  Smooth scrolling for anchor links.
     Only apply when user hasn't indicated a preference for reduced motion.
  */
@@ -209,8 +216,9 @@ main {
 
 @media all and (max-width: 649px) {
   main {
-    overflow: hidden;
-    padding: 1rem var(--AT-body-side-padding) 4.25rem var(--AT-body-side-padding);
+    overflow: clip;
+    padding: 1rem var(--AT-body-side-padding)
+      calc(4.25rem + env(safe-area-inset-bottom)) var(--AT-body-side-padding);
   }
 }
 
@@ -386,7 +394,10 @@ html[data-theme='dark'] .theme-toggle .theme-icon-dark {
 }
 
 .footer-bottom {
+  container-type: inline-size;
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.5em 1em;
   justify-content: space-between;
   align-items: center;
   margin-top: 1.5em;
@@ -395,34 +406,55 @@ html[data-theme='dark'] .theme-toggle .theme-icon-dark {
   font-family: var(--AT-sans-serif-font-stack);
   font-size: 0.8em;
   color: var(--AT-body-text-color);
-  opacity: 0.5;
-  transition: opacity 0.2s ease;
-}
-
-.footer-bottom:hover {
   opacity: 0.75;
 }
 
 .footer-nav {
   display: flex;
-  gap: 1em;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+  gap: 0.25em 1em;
 }
 
 .footer-nav a {
+  display: grid;
+  place-items: center;
+  min-height: 2.25em;
+  overflow-wrap: anywhere;
   color: var(--AT-body-text-color);
   text-decoration: none;
+}
+
+/* Use the available text width, including browser font preferences. */
+@container (max-width: 30em) {
+  .footer-nav {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.1em 0.5em;
+  }
+}
+
+@container (max-width: 17em) {
+  .footer-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .footer-nav a:hover {
   color: var(--AT-body-link-hover-color, #888);
 }
 
-/*  Floating scroll-to-top button.
- */
+/* Stick to the viewport until the footer comes into view. */
 .scroll-to-top {
-  position: fixed;
+  position: sticky;
+  align-self: flex-end;
+  flex: none;
+  margin-bottom: -1.75em;
+  margin-inline-end: clamp(-1.75em, (var(--AT-body-max-width) - 100vw) / 2, 0px);
   bottom: 2em;
-  right: max(0.5rem, calc(50% - var(--AT-body-max-width) / 2 - 32px));
   font-size: 1.25em;
   color: var(--AT-body-text-color);
   text-decoration: none;
@@ -460,7 +492,6 @@ html[data-theme='dark'] .theme-toggle .theme-icon-dark {
   }
 
   .scroll-to-top {
-    right: 1em;
     bottom: 1em;
   }
 }
@@ -5282,7 +5313,8 @@ a[data-link-icon-color]:hover {
 
 /* Article controls and long-form measure. Keep figures on the full grid. */
 .article-view #markdownBody {
-  --measure: 64ch;
+  /* The same line width for both typefaces, independent of digit widths. */
+  --measure: 32em;
 }
 .reader-wide .article-view #markdownBody {
   --measure: 100%;
@@ -5300,13 +5332,25 @@ a[data-link-icon-color]:hover {
   padding: 0 !important;
   margin: 0 !important;
 }
-.article-view #markdownBody > :is(p, ul, ol),
-.article-view #markdownBody section.level1 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level2 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level3 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level4 > :is(p, ul, ol, .heading) {
+/* Keep ordinary prose in one column, including alternative faces and quotes. */
+.article-view
+  :is(#markdownBody, #markdownBody section.block)
+  > :is(p, ul, ol, blockquote, .sans-serif):not(.width-full, .float),
+.article-view #markdownBody section.block > .heading {
   max-width: var(--measure);
   margin-inline: auto;
+}
+.article-view #markdownBody blockquote {
+  box-sizing: border-box;
+}
+/* Scale quoted text once, even when quotes are nested. */
+.article-view #markdownBody blockquote > blockquote {
+  font-size: inherit;
+}
+@media (max-width: 649px) {
+  .article-view #markdownBody blockquote blockquote {
+    --blockquote-horizontal-padding: 0.4em;
+  }
 }
 .article-view h1,
 .article-view h2 {
@@ -5367,7 +5411,6 @@ a[data-link-icon-color]:hover {
     margin-top: 1rem;
   }
   .article-view article > header h1 {
-    font-size: 1.85rem;
     line-height: 1.15;
     margin: 0 0 0.55em;
   }
@@ -5404,6 +5447,11 @@ a[data-link-icon-color]:hover {
 }
 .article-view #page-metadata {
   text-align: center;
+}
+.article-view #page-metadata .page-description {
+  max-width: 32em;
+  margin-inline: auto;
+  text-wrap: balance;
 }
 .article-view .heading .copy-section-link-button:focus-visible {
   opacity: 1;
@@ -5664,6 +5712,9 @@ figure table.figure-data {
 }
 .article-view article > header {
   margin-block-end: 0.65rem;
+}
+.article-view article > header h1 {
+  font-size: clamp(1.85rem, 0.55rem + 3.25vw, 2.5rem);
 }
 .article-view #page-metadata > * + * {
   margin-top: 0.4rem;
