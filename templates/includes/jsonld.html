@@ -10,11 +10,12 @@ Article schema rendered on post pages; BreadcrumbList on pages with breadcrumbs.
   "@type": "Article",
   "headline": "{{ seo_title|escapejs }}",
   {% if seo_description %}"description": "{{ seo_description|escapejs }}",{% endif %}
-  "url": "{{ seo_canonical }}",
-  {% if seo_image %}"image": "{{ seo_image }}",{% endif %}
+  "url": "{{ seo_canonical|escapejs }}",
+  {% if seo_image %}"image": "{{ seo_image|escapejs }}",{% endif %}
   {% if seo_published_time %}"datePublished": "{{ seo_published_time|date:'c' }}",{% endif %}
   {% if seo_modified_time %}"dateModified": "{{ seo_modified_time|date:'c' }}",{% endif %}
-  {% if seo_author %}"author": {
+  {% if byline %}"author": [{% for person in byline %}{"@type": "Person", "name": "{{ person|escapejs }}"}{% if not forloop.last %}, {% endif %}{% endfor %}],
+  {% elif seo_author %}"author": {
     "@type": "Person",
     "name": "{{ seo_author|escapejs }}"
   },{% endif %}
@@ -25,7 +26,7 @@ Article schema rendered on post pages; BreadcrumbList on pages with breadcrumbs.
   {% if seo_word_count %}"wordCount": {{ seo_word_count }},{% endif %}
   {% if seo_section %}"articleSection": "{{ seo_section|escapejs }}",{% endif %}
   {% if seo_keywords %}"keywords": [{% for kw in seo_keywords %}"{{ kw|escapejs }}"{% if not forloop.last %},{% endif %}{% endfor %}],{% endif %}
-  "inLanguage": "{{ seo_language|default:'en' }}"
+  "inLanguage": "{{ seo_language|default:'en'|escapejs }}"
 }
 </script>
 {% endif %}
@@ -41,7 +42,7 @@ Article schema rendered on post pages; BreadcrumbList on pages with breadcrumbs.
       "@type": "ListItem",
       "position": {{ forloop.counter }},
       "name": "{{ crumb.name|escapejs }}",
-      "item": "{{ crumb.url }}"
+      "item": "{{ crumb.url|escapejs }}"
     }{% if not forloop.last %},{% endif %}
     {% endfor %}
   ]

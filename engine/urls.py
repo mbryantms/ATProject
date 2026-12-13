@@ -14,8 +14,11 @@ from .views import (
     SeriesListView,
     TagArchiveView,
     TagListView,
+    article_history,
     library_export,
     post_bibliography_export,
+    source_detail,
+    source_download,
 )
 
 urlpatterns = [
@@ -27,7 +30,14 @@ urlpatterns = [
         post_bibliography_export,
         name="post-bibliography-export",
     ),
+    path("posts/<slug:slug>/history/", article_history, name="article-history"),
     path("posts/<slug:slug>/", PostDetailView.as_view(), name="post-detail"),
+    path(
+        "library/files/<int:pk>.<str:extension>",
+        source_download,
+        name="source-download",
+    ),
+    path("library/source/<slug:key>/", source_detail, name="source-detail"),
     path("library/", LibraryView.as_view(), name="library"),
     path("library/export.<str:fmt>", library_export, name="library-export"),
     path("series/", SeriesListView.as_view(), name="series-list"),

@@ -98,9 +98,23 @@ class SiteSettings(models.Model):
         return "Site Settings"
 
     def save(self, *args, **kwargs):
+        old_style = (
+            type(self)
+            .objects.filter(pk=1)
+            .values_list("default_citation_style", flat=True)
+            .first()
+        )
         self.pk = 1
         super().save(*args, **kwargs)
         cache.delete("site_settings")
+        if old_style is not None and old_style != self.default_citation_style:
+            from engine.models import Post
+            from engine.render_queue import request_render
+
+            for pk in Post.objects.filter(citation_style="").values_list(
+                "pk", flat=True
+            ):
+                request_render(pk, clear=True)
 
     # Cache site settings for 24 hours to minimize DB wake-ups.
     # Saving via admin invalidates the cache immediately.

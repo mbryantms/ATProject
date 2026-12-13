@@ -19,12 +19,15 @@ concurrency:
 
 jobs:
   test:
-    name: Tests & Django checks
+    name: Tests & Django checks (PostgreSQL ${{ matrix.postgres }})
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        postgres: [17, 18]
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_USER: user
           POSTGRES_PASSWORD: password
@@ -78,17 +81,34 @@ jobs:
           DEBUG: "True"
         run: uv run python manage.py makemigrations --check --dry-run
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Install citation runtime
+        run: npm ci --omit=dev --prefix engine/bibliography
+
       - name: Run test suite
         env:
+          ARTICLE_BROWSER_FIXTURE: ${{ runner.temp }}/article.html
           DEBUG: "True"
         run: uv run python manage.py test --noinput
+
+      - name: Mobile article rendering
+        if: matrix.postgres == 17
+        run: |
+          npm ci
+          npm run build
+          npm install --prefix "$RUNNER_TEMP/ui" --no-save playwright@1.62.1
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/ui/node_modules" node browser/citations.cjs "$RUNNER_TEMP/article.html"
 
       - name: Django deploy check (production config)
         env:
           # DEBUG=False exercises the production security settings and the
           # SECRET_KEY / REDIS_URL startup guards.
           DEBUG: "False"
-        run: uv run python manage.py check --deploy
+        run: uv run python manage.py check --deploy --fail-level WARNING
 
   frontend:
     name: Frontend build & lint
@@ -112,6 +132,12 @@ jobs:
 
       - name: ESLint
         run: npx eslint "**/*.js"
+
+      - name: Citation layout and theme checks
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --no-save playwright@1.62.1
+          "$RUNNER_TEMP/ui/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/ui/node_modules" node browser/citations.cjs
 
   security:
     name: Dependency audit
@@ -162,8 +188,14 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: architextual:smoke
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Check rendering runtimes as the application user
+        run: |
+          docker run --rm architextual:smoke sh -ec 'python -c "import pypandoc; print(pypandoc.get_pandoc_version())" && cd engine/bibliography && node -e "require(\"citeproc\")"'
 
 # Deployment is handled by Railway's native GitHub integration, gated on these
 # checks via Railway's "Wait for CI" setting (see DEPLOYMENT.md → CI/CD). There

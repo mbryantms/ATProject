@@ -13,8 +13,6 @@ from datetime import datetime
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from engine.markdown.extensions.toc_extractor import extract_toc_from_html
-from engine.markdown.renderer import render_markdown
 from engine.models import Post
 
 
@@ -43,7 +41,16 @@ class Command(BaseCommand):
             help="Count affected posts without writing",
         )
 
+        parser.add_argument(
+            "--pending",
+            action="store_true",
+            help="Only posts with unfinished render work",
+        )
+
     def handle(self, *args, **options):
+        from engine.render_queue import request_render
+        from engine.tasks import update_post_derived_content
+
         post_id = options.get("post_id")
         post_slug = options.get("post_slug")
         since = options.get("since")
@@ -51,6 +58,8 @@ class Command(BaseCommand):
 
         qs = Post.objects.all()
 
+        if options.get("pending"):
+            qs = qs.filter(render_pending=True)
         if post_id:
             qs = qs.filter(pk=post_id)
         if post_slug:
@@ -80,14 +89,9 @@ class Command(BaseCommand):
         failed = 0
         for post in qs.iterator():
             try:
-                context = {"post": post}
-                html = render_markdown(post.content_markdown or "", context=context)
-                post.content_html_cached = html
-                try:
-                    post.table_of_contents = extract_toc_from_html(html) or []
-                except Exception:
-                    post.table_of_contents = []
-                post.save(update_fields=["content_html_cached", "table_of_contents"])
+                request_render(post.pk, enqueue=False)
+                if not update_post_derived_content.run(post.pk).get("success"):
+                    raise CommandError("Post changed or was removed during rendering")
                 regenerated += 1
             except Exception as exc:
                 failed += 1
@@ -103,3 +107,6 @@ class Command(BaseCommand):
                 + (f"; {failed} failed" if failed else "")
             )
         )
+
+        if failed:
+            raise CommandError(f"{failed} posts still need attention")

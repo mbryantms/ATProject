@@ -18,7 +18,7 @@ import socket
 import threading
 import time
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, build_opener
 
 ALLOWED_SCHEMES = {"http", "https"}
 
@@ -41,12 +41,14 @@ def _host_is_public(hostname: str) -> bool:
     try:
         infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror:
-        # Unresolvable — let the caller's urlopen raise the network error.
-        return True
+        return False
+    if not infos:
+        return False
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         if (
-            ip.is_private
+            not ip.is_global
+            or ip.is_private
             or ip.is_loopback
             or ip.is_link_local
             or ip.is_reserved
@@ -64,7 +66,11 @@ def validate_public_url(url: str) -> None:
         raise UnsafeURLError(
             f"Refusing to fetch non-http(s) URL scheme: {parsed.scheme!r}"
         )
-    if not parsed.hostname:
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or not parsed.hostname
+    ):
         raise UnsafeURLError("URL has no host")
     if not _host_is_public(parsed.hostname):
         raise UnsafeURLError(
@@ -89,6 +95,16 @@ def throttle_host(hostname: str) -> None:
         _next_slot_at[hostname] = ready_at + MIN_REQUEST_INTERVAL
     if ready_at > now:
         time.sleep(ready_at - now)
+
+
+class PublicRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_public_url(newurl)
+        throttle_host(urlparse(newurl).hostname.lower())
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+urlopen = build_opener(PublicRedirect()).open
 
 
 def safe_urlopen(req, *, timeout):

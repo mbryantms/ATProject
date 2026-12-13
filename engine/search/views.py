@@ -2,11 +2,8 @@
 Search views: API endpoint and search page.
 """
 
-import hashlib
-import json
 from datetime import date
 
-from django.core.cache import cache
 from django.http import JsonResponse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -16,6 +13,38 @@ from django_ratelimit.decorators import ratelimit
 from engine.mixins import SEOContextMixin
 
 from .service import build_search_results
+
+
+def search_options(params):
+    filters = {}
+    for key in ("tags", "categories", "completion"):
+        if raw := params.get(key):
+            filters[key] = [item.strip() for item in raw.split(",") if item.strip()]
+    for key in ("date_from", "date_to"):
+        if raw := params.get(key):
+            filters[key] = date.fromisoformat(raw)
+            if not 2 <= filters[key].year <= 9998:
+                raise ValueError
+    if filters.get("date_from", date.min) > filters.get("date_to", date.max):
+        raise ValueError
+    if raw := params.get("year"):
+        filters["year"] = int(raw)
+        if not 2 <= filters["year"] <= 9998:
+            raise ValueError
+
+    def bounded(key, default, minimum, maximum):
+        try:
+            return min(max(int(params.get(key, default)), minimum), maximum)
+        except ValueError:
+            return default
+
+    sort = params.get("sort", "relevance")
+    return dict(
+        filters=filters,
+        sort=sort if sort in ("date-newest", "date-oldest", "title") else "relevance",
+        limit=bounded("limit", 20, 1, 50),
+        offset=bounded("offset", 0, 0, 100000),
+    )
 
 
 class SearchAPIView(View):
@@ -53,86 +82,12 @@ class SearchAPIView(View):
                 }
             )
 
-        # Parse filter params
-        filters = {}
-        tags = request.GET.get("tags")
-        if tags:
-            filters["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
-
-        categories = request.GET.get("categories")
-        if categories:
-            filters["categories"] = [
-                c.strip() for c in categories.split(",") if c.strip()
-            ]
-
-        date_from = request.GET.get("date_from")
-        if date_from:
-            try:
-                filters["date_from"] = date.fromisoformat(date_from)
-            except ValueError:
-                pass
-
-        date_to = request.GET.get("date_to")
-        if date_to:
-            try:
-                filters["date_to"] = date.fromisoformat(date_to)
-            except ValueError:
-                pass
-
-        completion = request.GET.get("completion")
-        if completion:
-            filters["completion"] = [
-                c.strip() for c in completion.split(",") if c.strip()
-            ]
-
-        year = request.GET.get("year")
-        if year:
-            try:
-                filters["year"] = int(year)
-            except ValueError, TypeError:
-                pass
-
-        sort = request.GET.get("sort", "relevance")
-        if sort not in ("relevance", "date-newest", "date-oldest", "title"):
-            sort = "relevance"
-
         try:
-            limit = min(int(request.GET.get("limit", 20)), 50)
-        except ValueError, TypeError:
-            limit = 20
-
-        try:
-            offset = max(int(request.GET.get("offset", 0)), 0)
-        except ValueError, TypeError:
-            offset = 0
-
-        # Cache key based on all params + user type
-        is_staff = request.user.is_authenticated and (
-            request.user.is_staff or request.user.is_superuser
-        )
-        cache_params = json.dumps(
-            {
-                "q": q,
-                "filters": filters,
-                "sort": sort,
-                "limit": limit,
-                "offset": offset,
-                "staff": is_staff,
-            },
-            sort_keys=True,
-        )
-        cache_key = f"search:{hashlib.md5(cache_params.encode()).hexdigest()}"
-
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return JsonResponse(cached)
-
-        results = build_search_results(
-            q, filters=filters, sort=sort, limit=limit, offset=offset, user=request.user
-        )
-
-        cache.set(cache_key, results, 300)
-
+            options = search_options(request.GET)
+        except ValueError:
+            return JsonResponse({"error": "Invalid date range or year."}, status=400)
+        # A cached response can outlive a publication boundary or file withdrawal.
+        results = build_search_results(q, user=request.user, **options)
         return JsonResponse(results)
 
 
@@ -162,9 +117,14 @@ class SearchPageView(SEOContextMixin, TemplateView):
         context["query"] = q
 
         if q:
-            sort = self.request.GET.get("sort", "relevance")
+            try:
+                options = search_options(self.request.GET)
+            except ValueError:
+                from django.core.exceptions import BadRequest
+
+                raise BadRequest("Invalid search filters") from None
             context["search_results"] = build_search_results(
-                q, sort=sort, limit=20, offset=0, user=self.request.user
+                q, **options, user=self.request.user
             )
         else:
             context["search_results"] = None

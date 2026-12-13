@@ -155,17 +155,10 @@ def _rerender_posts_referencing_asset(asset):
             content_markdown__contains=f"@asset:{asset.key}"
         ).values_list("pk", flat=True)
     )
-    for post_id in post_ids:
-        try:
-            update_post_derived_content.delay(post_id)
-        except Exception as exc:  # pragma: no cover - broker hiccup
-            logger.warning(
-                "Could not queue re-render for post %s after renditions "
-                "completed for asset %s: %s",
-                post_id,
-                asset.key,
-                exc,
-            )
+    from engine.render_queue import request_render
+
+    for post_id in sorted(post_ids):
+        request_render(post_id)
 
 
 @shared_task(
@@ -382,15 +375,34 @@ def publish_scheduled_posts():
     if not due:
         return {"success": True, "published": 0}
 
-    ids = [p.pk for p in due]
-    Post.objects.filter(pk__in=ids).update(status=Post.Status.PUBLISHED)
+    from django.core.exceptions import ValidationError
+
+    from .render_queue import request_render
+
+    ids = []
+    for post in due:
+        try:
+            post.validate_research()
+        except ValidationError:
+            logger.warning("Publication blocked for research post %s", post.pk)
+            continue
+        if not Post.objects.filter(
+            pk=post.pk,
+            status=Post.Status.SCHEDULED,
+            published_at=post.published_at,
+            render_generation=post.render_generation,
+        ).update(status=Post.Status.PUBLISHED):
+            continue
+        ids.append(post.pk)
+        request_render(post.pk)
+    due = [p for p in due if p.pk in ids]
 
     # A bulk .update() flips the status efficiently but fires no post_save
     # signal, so the InternalLink/similarity handlers (which only run for
     # PUBLISHED posts) never see these posts go live — they would otherwise have
     # no backlinks or similarity until a manual re-save. Extract links and
     # enqueue similarity now that each post is published. The rendered HTML was
-    # already produced when the draft's content was saved, so it is not re-run.
+    # refreshed separately for the public edition.
     from .links.extractor import update_post_links
     from .signals import _enqueue_similarity
 
@@ -422,30 +434,34 @@ def update_post_derived_content(self, post_id: int):
     """
     from django.contrib.postgres.search import SearchVector
     from django.core.cache import cache
+    from django.db import transaction
 
     from .markdown.extensions.toc_extractor import extract_toc_from_html
     from .markdown.renderer import render_markdown
     from .models import Post
 
-    lock = cache.lock(f"task:update_post:{post_id}", timeout=300)
-    if not lock.acquire(blocking=False):
-        return {
-            "success": False,
-            "error": f"Post {post_id} is already being processed.",
-        }
-
+    post = Post.objects.filter(pk=post_id).first()
+    if not post:
+        return {"success": False, "error": "Post unavailable"}
+    # A generation check is the authority. Locks only reduce redundant work.
+    lock = (
+        cache.lock(f"task:update_post:{post_id}", timeout=330)
+        if hasattr(cache, "lock")
+        else None
+    )
+    if lock and not lock.acquire(blocking=False):
+        raise self.retry(countdown=5, max_retries=5)
     try:
-        post = Post.objects.get(pk=post_id)
-    except Post.DoesNotExist:
-        lock.release()
-        return {"success": False, "error": f"Post {post_id} not found."}
-
-    try:
-        # Pass post in context so citation preprocessor/postprocessor can access it
         context = {"post": post}
         html = render_markdown(post.content_markdown or "", context=context)
+        if context.get("citation_fallback"):
+            raise RuntimeError("Citation formatter unavailable")
         toc = extract_toc_from_html(html)
-
+        abstract = (
+            render_markdown(post.abstract, context={"is_abstract": True})
+            if post.abstract
+            else ""
+        )
         # Build search vector with weighted fields:
         # A = highest weight (title)
         # B = high weight (subtitle, description)
@@ -459,36 +475,85 @@ def update_post_derived_content(self, post_id: int):
             + SearchVector("content_markdown", weight="D", config="english")
         )
 
-        # Update fields directly to avoid re-triggering save() signals
-        Post.objects.filter(pk=post_id).update(
-            table_of_contents=toc,
-            search_vector=search_vector,
-            content_html_cached=html,
-        )
+        from .bibliography.extractor import update_post_citations
 
-        # Sync PostCitation records from resolved citations
-        resolved_citations = context.get("resolved_citations")
-        if resolved_citations is not None:
-            from .bibliography.extractor import update_post_citations
+        with transaction.atomic():
+            updated = Post.objects.filter(
+                pk=post_id, render_generation=post.render_generation
+            ).update(
+                table_of_contents=toc,
+                search_vector=search_vector,
+                content_html_cached=html,
+                abstract_html=abstract,
+                render_pending=False,
+            )
+            if not updated:
+                return {"success": False, "superseded": True}
+            if "resolved_citations" in context:
+                update_post_citations(post, context["resolved_citations"])
+            if post.is_published and post.visibility == Post.Visibility.PUBLIC:
+                from .models import PublishedEdition
 
-            update_post_citations(post, resolved_citations)
+                PublishedEdition.objects.get_or_create(
+                    post=post,
+                    generation=post.render_generation,
+                    defaults={
+                        "snapshot": {
+                            "title": post.title,
+                            "version": post.version,
+                            "subtitle": post.subtitle,
+                            "abstract": post.abstract,
+                            "byline": [
+                                u.get_full_name() or u.username
+                                for u in [post.author, *post.co_authors.all()]
+                            ],
+                            "reviewer": post.last_edited_by_id,
+                            "correction": post.correction,
+                            "evidence_note": post.evidence_note,
+                            "evidence": context.get("evidence", {}),
+                            "figures": list(
+                                post.post_assets.values(
+                                    "asset__key",
+                                    "asset__id",
+                                    "asset__alt_text",
+                                    "custom_alt_text",
+                                    "custom_caption",
+                                    "source_locator",
+                                    "figure_credit",
+                                    "reuse_terms",
+                                    "long_description",
+                                    "comparison",
+                                    "invert_in_dark",
+                                )
+                            ),
+                        }
+                    },
+                )
 
-        # Invalidate search cache so results stay fresh
-        _clear_search_cache()
-
-        return {
-            "success": True,
-            "post_id": post_id,
-            "message": "TOC, search vector, and cached HTML updated successfully.",
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "post_id": post_id,
-            "error": str(e),
-        }
+        return {"success": True, "post_id": post_id}
     finally:
-        lock.release()
+        if lock:
+            lock.release()
+
+
+@shared_task
+def flush_views():
+    from .impressions import flush
+
+    return flush()
+
+
+@shared_task
+def recover_pending_renders():
+    from .models import Post
+    from .render_queue import dispatch
+
+    for pk in (
+        Post.objects.filter(render_pending=True)
+        .order_by("updated_at")
+        .values_list("pk", flat=True)[:100]
+    ):
+        dispatch(pk)
 
 
 @shared_task(
@@ -1178,17 +1243,6 @@ def cleanup_orphaned_assets(
     results["total_size_freed_human"] = _format_bytes(results["total_size_freed"])
 
     return results
-
-
-def _clear_search_cache():
-    """Clear all cached search results."""
-    from django.core.cache import cache
-
-    try:
-        cache.delete_pattern("search:*")
-    except AttributeError, NotImplementedError:
-        # Fallback for cache backends that don't support delete_pattern
-        pass
 
 
 def _format_bytes(size_bytes):

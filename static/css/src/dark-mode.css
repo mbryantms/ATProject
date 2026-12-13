@@ -268,6 +268,10 @@ html[data-theme='dark'] {
 @media (prefers-color-scheme: dark) {
   html[data-theme='auto'] {
     color-scheme: dark;
+    --AT-tooltip-background: rgba(30, 30, 30, 0.96);
+    --AT-tooltip-text-color: var(--AT-body-text-color, #f1f1f1);
+    --AT-tooltip-border-color: #555;
+    --AT-tooltip-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 
     /*  General.
      */

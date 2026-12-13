@@ -11,10 +11,17 @@
             data-target-id="{{ node.id }}"
             data-toc-level="{{ node.level|default:depth }}"
           >
-            {{ node.title_html|default:node.title|safe }}
+            {% if numbered %}
+              <span class="section-index" aria-hidden="true">{{ prefix }}{{ forloop.counter }}</span>
+              <span>{{ node.title_html|default:node.title|safe }}</span>
+            {% else %}
+              {{ node.title_html|default:node.title|safe }}
+            {% endif %}
           </a>
           {% if node.children %}
-            {% include "posts/includes/_toc_list.html" with nodes=node.children depth=depth|add:"1" %}
+            {% with number=forloop.counter|stringformat:"d" %}
+              {% include "posts/includes/_toc_list.html" with nodes=node.children depth=depth|add:"1" prefix=prefix|default:""|add:number|add:"." %}
+            {% endwith %}
           {% endif %}
         </li>
       {% endif %}

@@ -39,6 +39,7 @@ def _make_source(key, **kwargs):
 
 
 def _attach(source, name, content, **kwargs):
+    kwargs.setdefault("is_public", True)
     return SourceFile.objects.create(
         source=source, file=SimpleUploadedFile(name, content), **kwargs
     )

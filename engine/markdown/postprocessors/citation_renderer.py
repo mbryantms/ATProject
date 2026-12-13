@@ -135,6 +135,11 @@ def citation_renderer(html: str, context: dict) -> str:
         except Exception:
             pass
 
+    context["evidence"] = {
+        "style": style,
+        "sources": csl_items,
+        "clusters": citeproc_clusters,
+    }
     # 5. Format via citeproc-js
     formatted = format_citations(
         items=csl_items,
@@ -142,6 +147,8 @@ def citation_renderer(html: str, context: dict) -> str:
         style=style,
     )
 
+    if formatted.is_fallback:
+        context["citation_fallback"] = True
     # 5. Replace placeholders with formatted inline citations
     # Map citeproc cluster index to our citation_clusters
     citeproc_idx = 0
@@ -183,6 +190,12 @@ def citation_renderer(html: str, context: dict) -> str:
                 )
             )
 
+        if resolved_in_cluster:
+            result_parts.extend(
+                render_unresolved_citation(k)
+                for k in cluster["keys"]
+                if k not in sources
+            )
         last_end = match.end()
 
     result_parts.append(html[last_end:])
@@ -192,11 +205,13 @@ def citation_renderer(html: str, context: dict) -> str:
     if formatted.bibliography:
         source_files = _public_file_urls(sources, resolved_keys)
 
+        annotations = _post_annotations(context.get("post"), resolved_keys)
+        context["evidence"]["annotations"] = annotations
         bib_html = render_bibliography_section(
             formatted.bibliography,
             source_files=source_files,
             citation_format=formatted.citation_format,
-            annotations=_post_annotations(context.get("post"), resolved_keys),
+            annotations=annotations,
         )
         # Insert before footnotes section if present, otherwise append
         footnotes_marker = '<section id="footnotes"'
@@ -242,7 +257,7 @@ def _public_file_urls(sources: dict, resolved_keys: list[str]) -> dict[str, list
         urls = []
         for source_file in files:
             try:
-                urls.append(source_file.file.url)
+                urls.append(source_file.get_absolute_url())
             except ValueError:
                 pass
         if urls:
@@ -256,10 +271,10 @@ def _csl_item(source) -> dict:
     when the primary URL is known-broken (link-rot remediation).
     """
     if source.url_archive and source.url_status in ("broken", "archived"):
-        item = dict(source.csl_json)
+        item = source._build_csl_json()
         item["URL"] = source.url_archive
         return item
-    return source.csl_json
+    return source._build_csl_json()
 
 
 def _post_annotations(post, keys: list[str]) -> dict[str, str]:

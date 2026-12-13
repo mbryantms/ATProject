@@ -177,6 +177,8 @@ def validate_file_size(file_size, asset_type):
 
     max_size = max_sizes.get(asset_type, 100 * 1024 * 1024)
 
+    if file_size <= 0:
+        return False, "Empty upload"
     if file_size > max_size:
         max_size_mb = max_size / (1024 * 1024)
         return (
@@ -376,9 +378,11 @@ def confirm_upload(request, asset_id):
             status=400,
         )
 
-    # Update file size from actual upload (may differ from initial estimate)
-    if result.get("size"):
-        asset.file_size = result["size"]
+    actual = result.get("size") or 0
+    valid, error = validate_file_size(actual, asset.asset_type)
+    if not valid:
+        return JsonResponse({"error": error}, status=400)
+    asset.file_size = actual
 
     # Update status to processing
     asset.status = "processing"

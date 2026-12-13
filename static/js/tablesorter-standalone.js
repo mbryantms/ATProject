@@ -58,13 +58,13 @@
       numeric: {
         is: (value) => {
           return (
-            /^[\d\s,.-]+$/.test(value) &&
-            !isNaN(parseFloat(value.replace(/[,\s]/g, '')))
+            /^[+−-]?[\d,\s]*\.?\d+%?$/.test(value) &&
+            !isNaN(parseFloat(value.replace(/[,\s]/g, '').replace('−', '-')))
           );
         },
         compare: (a, b) => {
-          const numA = parseFloat(a.replace(/[,\s]/g, '')) || 0;
-          const numB = parseFloat(b.replace(/[,\s]/g, '')) || 0;
+          const numA = parseFloat(a.replace(/[,\s]/g, '').replace('−', '-')) || 0;
+          const numB = parseFloat(b.replace(/[,\s]/g, '').replace('−', '-')) || 0;
           return numA - numB;
         },
       },
@@ -157,7 +157,7 @@
     /* Header interaction.
      */
     handleHeaderClick: (event) => {
-      const th = event.currentTarget;
+      const th = event.currentTarget.closest('th');
       const table = th.closest('table');
 
       // Don't sort if header has no-sort class
@@ -177,7 +177,7 @@
       let newDirection;
       if (tableState.sortColumn === columnIndex) {
         // Toggle direction
-        newDirection = tableState.sortDirection === 'asc' ? 'desc' : 'asc';
+        newDirection = tableState.sortDirection === 'asc' ? 'desc' : 'original';
       } else {
         // New column, start with ascending
         newDirection = 'asc';
@@ -192,12 +192,22 @@
         );
       });
 
+      if (newDirection === 'original') {
+        th.removeAttribute('aria-sort');
+        table.querySelector('tbody').append(...tableState.original);
+        tableState.sortColumn = null;
+        return;
+      }
       // Add sort class to clicked header
       const sortClass =
         newDirection === 'asc'
           ? TablesorterStandalone.config.sortAscClass
           : TablesorterStandalone.config.sortDescClass;
       th.classList.add(sortClass);
+      table
+        .querySelectorAll('th[aria-sort]')
+        .forEach((header) => header.removeAttribute('aria-sort'));
+      th.setAttribute('aria-sort', newDirection === 'asc' ? 'ascending' : 'descending');
 
       // Update state
       tableState.sortColumn = columnIndex;
@@ -214,7 +224,7 @@
       TablesorterStandalone.log(`Making table sortable`);
 
       const thead = table.querySelector('thead');
-      if (!thead) {
+      if (!thead || table.tBodies.length !== 1 || thead.rows.length !== 1) {
         TablesorterStandalone.log('Table has no thead, skipping');
         return;
       }
@@ -230,6 +240,7 @@
 
       // Store table state
       TablesorterStandalone.tables.set(table, {
+        original: Array.from(table.querySelectorAll('tbody > tr')),
         sortColumn: null,
         sortDirection: 'asc',
       });
@@ -247,11 +258,12 @@
         // Add sortable class
         th.classList.add(TablesorterStandalone.config.sortableClass);
 
-        // Add click handler
-        th.addEventListener('click', TablesorterStandalone.handleHeaderClick);
-
-        // Make it clear it's clickable
-        th.style.cursor = 'pointer';
+        const control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'sort-column';
+        control.append(...th.childNodes);
+        control.addEventListener('click', TablesorterStandalone.handleHeaderClick);
+        th.append(control);
       });
     },
 

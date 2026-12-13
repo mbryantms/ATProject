@@ -6,7 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#161616" media="(prefers-color-scheme: dark)">
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="alternate" type="application/rss+xml" title="{{ site_settings.site_name|default:'Architextual' }} RSS Feed" href="{% url 'post-feed-rss' %}">
     <link rel="alternate" type="application/atom+xml" title="{{ site_settings.site_name|default:'Architextual' }} Atom Feed" href="{% url 'post-feed-atom' %}">
     <link rel="alternate" type="application/rss+xml" title="{{ site_settings.site_name|default:'Architextual' }} Featured (RSS)" href="{% url 'featured-feed-rss' %}">
@@ -41,20 +40,18 @@
     {
       "@context": "https://schema.org",
       "@type": "WebSite",
-      "name": "{{ site_settings.site_name|default:'Architextual' }}",
-      "url": "{{ site_settings.site_url|default:'/' }}"
+      "name": "{{ site_settings.site_name|default:'Architextual'|escapejs }}",
+      "url": "{{ site_settings.site_url|default:'/'|escapejs }}"
     }
     </script>
     <link rel="icon" type="image/x-icon" href="{% static 'img/favicon.ico' %}">
     <link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}">
     <link rel="stylesheet" href="{% static 'css/dist/base.css' %}">
-    <link rel="stylesheet" href="{% static 'css/dist/colors.css' %}">
-    <link rel="stylesheet" href="{% static 'css/dist/link-icons.css' %}">
     <link rel="stylesheet" href="{% static 'css/dist/image-focus.css' %}">
     <link rel="stylesheet" href="{% static 'css/dist/search.css' %}">
     <link rel="stylesheet" href="{% static 'css/dist/bibliography.css' %}">
     <link rel="stylesheet" href="{% static 'css/dist/print.css' %}" media="print">
-    {% block mathjax %}{% endblock mathjax %}
+    {% if needs_math %}<script nonce="{{ csp_nonce }}" defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script>{% endif %}
     <script nonce="{{ csp_nonce }}" src="{% static 'js/dist/standalone.js' %}" defer></script>
     <script nonce="{{ csp_nonce }}" src="{% static 'js/dist/citation-tooltip.js' %}" defer></script>
     <script nonce="{{ csp_nonce }}" src="{% static 'js/dist/main.js' %}" defer></script>

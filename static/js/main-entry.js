@@ -8,3 +8,4 @@ import './scroll-to-top.js';
 import './reading-progress.js';
 import './page-metadata-separators.js';
 import './video-reduced-motion.js';
+import './reading-tools.js';

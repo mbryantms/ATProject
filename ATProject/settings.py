@@ -68,7 +68,7 @@ env = environ.Env(
     # Caching
     R2_CACHE_CONTROL=(str, "public, max-age=31536000, immutable"),
     # Bibliography
-    WAYBACK_AUTO_SUBMIT=(bool, True),  # auto-archive source URLs on create/change
+    WAYBACK_AUTO_SUBMIT=(bool, False),  # auto-archive source URLs on create/change
 )
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -111,6 +111,7 @@ if not DEBUG:
     # --- SSL / HTTPS ---
     # Trust X-Forwarded-Proto header from Cloudflare/Railway proxy
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_REDIRECT_EXEMPT = [r"^health/$", r"^ready/$"]
     SECURE_SSL_REDIRECT = env.bool("DJANGO_SECURE_SSL_REDIRECT", default=True)
     SESSION_COOKIE_SECURE = env.bool("DJANGO_SESSION_COOKIE_SECURE", default=True)
     CSRF_COOKIE_SECURE = env.bool("DJANGO_CSRF_COOKIE_SECURE", default=True)
@@ -276,7 +277,7 @@ db["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE")  # 0 = close after each request
 # Health checks only matter when connections are reused (CONN_MAX_AGE > 0).
 # With CONN_MAX_AGE=0 each request gets a fresh connection, so disable the
 # extra ping — it's a wasted round-trip that can wake Neon's compute.
-db["CONN_HEALTH_CHECKS"] = db["CONN_MAX_AGE"] > 0
+db["CONN_HEALTH_CHECKS"] = env.bool("DB_HEALTH_CHECKS") and db["CONN_MAX_AGE"] > 0
 
 # 2) Safety/ergonomics per request
 db["ATOMIC_REQUESTS"] = env.bool("DB_USE_ATOMIC_REQUESTS")  # see notes below
@@ -304,6 +305,22 @@ NEON_ENDPOINT_ID = env("NEON_ENDPOINT_ID", default=None)
 DATABASE_URL = env("DATABASE_URL", default="")
 if NEON_ENDPOINT_ID and "-pooler" not in DATABASE_URL:
     db["OPTIONS"]["options"] = f"-c endpoint={NEON_ENDPOINT_ID}"
+
+
+# Direct connections may opt into libpq session limits. Pooler deployments
+# should set role defaults instead. Avoid silently changing existing sites.
+if (
+    env.bool("DB_APPLY_SESSION_TIMEOUTS", default=False)
+    and "-pooler" not in DATABASE_URL
+):
+    limits = {
+        "lock_timeout": env.int("DB_LOCK_TIMEOUT_MS"),
+        "statement_timeout": env.int("DB_STATEMENT_TIMEOUT_MS"),
+        "idle_in_transaction_session_timeout": env.int("DB_IDLE_TX_TIMEOUT_MS"),
+    }
+    db["OPTIONS"]["options"] = " ".join(
+        [db["OPTIONS"].get("options", ""), *(f"-c {k}={v}" for k, v in limits.items())]
+    ).strip()
 
 
 # Password validation
@@ -458,6 +475,11 @@ CELERY_RESULT_BACKEND = _celery_result_backend
 CELERY_BEAT_SCHEDULER = "celery.beat:PersistentScheduler"
 CELERY_BEAT_SCHEDULE_FILENAME = "/tmp/celerybeat-schedule"
 CELERY_BEAT_SCHEDULE = {
+    "flush-views": {"task": "engine.tasks.flush_views", "schedule": 300.0},
+    "recover-pending-renders": {
+        "task": "engine.tasks.recover_pending_renders",
+        "schedule": 3600.0,
+    },
     "publish-scheduled-posts": {
         "task": "engine.tasks.publish_scheduled_posts",
         "schedule": 60.0,  # every 60 seconds
@@ -539,7 +561,9 @@ if REDIS_URL:
             "OPTIONS": {
                 "CLIENT_CLASS": "django_redis.client.DefaultClient",
             },
-            "KEY_PREFIX": "architextual",
+            "KEY_PREFIX": f"architextual-test-{os.getpid()}"
+            if TESTING
+            else "architextual",
         }
     }
     # Use Redis-backed sessions with database fallback for persistence.
@@ -576,6 +600,8 @@ ADMIN_INDEX_TITLE = "Site Administration"
 # ==============================================================================
 
 # Expiry time for presigned upload URLs (in seconds)
+PRESIGNED_UPLOAD_USER = env("PRESIGNED_UPLOAD_USER", default="")
+PRIVATE_ARCHIVE_BUCKET = env("PRIVATE_ARCHIVE_BUCKET", default="")
 PRESIGNED_UPLOAD_EXPIRY_SECONDS = env.int("PRESIGNED_UPLOAD_EXPIRY", default=3600)
 
 # API token for programmatic access to presigned upload endpoints

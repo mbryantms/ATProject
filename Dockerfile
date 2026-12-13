@@ -98,7 +98,7 @@ EXPOSE $PORT
 # Switch to non-root user
 USER appuser
 
-# Run migrations then start gunicorn (shell form to expand $PORT)
+# Set MIGRATE_ON_START=0 only when a single pre-deploy migration is configured.
 # The -c flag loads gunicorn.conf.py which includes post_fork hooks
 # to close inherited DB connections — critical for Neon auto-suspend.
-CMD python manage.py migrate --noinput && gunicorn -c gunicorn.conf.py ATProject.wsgi:application
+CMD ["sh", "-ec", "if [ \"$MIGRATE_ON_START\" != 0 ]; then python manage.py migrate --noinput; fi; exec gunicorn -c gunicorn.conf.py ATProject.wsgi:application"]

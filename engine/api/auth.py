@@ -53,15 +53,17 @@ def api_auth_required(view_func):
             from django.contrib.auth import get_user_model
 
             User = get_user_model()
-            # Use the designated API user (first superuser, then first staff).
-            # Fail explicitly if no suitable user exists.
-            user = User.objects.filter(is_superuser=True).first()
-            if user is None:
-                user = User.objects.filter(is_staff=True).first()
-            if user is None:
+            username = settings.PRESIGNED_UPLOAD_USER
+            user = (
+                User.objects.filter(
+                    username=username, is_active=True, is_staff=True, is_superuser=False
+                ).first()
+                if username
+                else None
+            )
+            if not user:
                 return JsonResponse(
-                    {"error": "No staff user configured for API access"},
-                    status=500,
+                    {"error": "Upload identity unavailable"}, status=403
                 )
 
         # Method 2: Check Django session authentication
@@ -84,12 +86,16 @@ def api_auth_required(view_func):
             )
 
         # Check staff permission
-        if not user.is_staff:
+        if not user.is_active or not user.is_staff:
             return JsonResponse(
                 {"error": "Staff permission required"},
                 status=403,
             )
 
+        if not user.has_perm("engine.add_asset"):
+            return JsonResponse(
+                {"error": "Asset upload permission required"}, status=403
+            )
         # Attach user to request for views that need it
         request.api_user = user
 

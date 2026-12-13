@@ -52,6 +52,25 @@ def health_check(request):
     return JsonResponse({"status": "ok"}, status=200)
 
 
+def readiness(request):
+    """Deployment probe only. Frequent polling would keep Neon awake."""
+    from django.core.cache import cache
+    from django.db import connection
+    from django.utils.cache import add_never_cache_headers
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        cache.get("deployment-probe")
+    except Exception:
+        response = JsonResponse({"status": "unavailable"}, status=503)
+    else:
+        response = JsonResponse({"status": "ready"})
+    add_never_cache_headers(response)
+    return response
+
+
 def robots_txt(request):
     lines = [
         "User-agent: *",
@@ -75,6 +94,7 @@ sitemaps = {
 }
 
 urlpatterns = [
+    path("ready/", readiness, name="ready"),
     path("health/", health_check, name="health_check"),
     path("robots.txt", robots_txt, name="robots-txt"),
     path(

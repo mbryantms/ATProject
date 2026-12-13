@@ -1032,6 +1032,29 @@ class PostAsset(TimeStampedModel):
         max_length=255, blank=True, help_text="Override default alt text for this post"
     )
 
+    figure_credit = models.CharField(max_length=300, blank=True)
+    source_locator = models.CharField(
+        max_length=400,
+        blank=True,
+        help_text="Public source title, edition and exact page, table or archive record.",
+    )
+    reuse_terms = models.CharField(max_length=300, blank=True)
+    long_description = models.TextField(blank=True)
+    invert_in_dark = models.BooleanField(
+        default=False, help_text="Opt in only for monochrome illustrations."
+    )
+    comparison = models.JSONField(
+        blank=True,
+        null=True,
+        help_text='Optional chart and data table, for example {"unit":"Parcels","rows":[["1900",120,"Ledger A, p. 3"],["1910",127,"Ledger B, p. 4"]]}',
+    )
+
+    def clean(self):
+        from .figures import validate_comparison
+
+        super().clean()
+        validate_comparison(self.comparison)
+
     class Meta:
         ordering = ["order", "created_at"]
         indexes = [

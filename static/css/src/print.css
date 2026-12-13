@@ -110,3 +110,29 @@
     padding-bottom: 0.5em;
   }
 }
+
+@media print {
+  .citation-tooltip,
+  .copy-citation-button,
+  .reading-options,
+  .article-record button,
+  .return-citation,
+  .article-contents,
+  #TOC,
+  #backlinks-section {
+    display: none !important;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tr,
+  figcaption {
+    break-inside: avoid;
+  }
+  .table-scroll-wrapper {
+    overflow: visible;
+  }
+  .reference-text a[href^='http']::after {
+    content: none;
+  }
+}

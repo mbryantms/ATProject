@@ -19,7 +19,11 @@ def further_reading_renderer(html: str, context: dict) -> str:
     relation = getattr(owner, "further_reading", None)
     if relation is None:
         return html
-    entries = list(relation.select_related("source").order_by("position"))
+    entries = list(
+        relation.filter(source__is_deleted=False)
+        .select_related("source")
+        .order_by("position")
+    )
     if not entries:
         return html
 

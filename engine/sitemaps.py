@@ -15,18 +15,9 @@ def _visible_post_filter(prefix="posts__"):
     page in the sitemap. This mirrors ``PostQuerySet.published().public()``:
     published, PUBLIC, live, not soft-deleted, not expired.
     """
-    now = timezone.now()
-    return Q(
-        Q(**{f"{prefix}expire_at__isnull": True})
-        | Q(**{f"{prefix}expire_at__gt": now}),
-        **{
-            f"{prefix}status": Post.Status.PUBLISHED,
-            f"{prefix}visibility": Post.Visibility.PUBLIC,
-            f"{prefix}is_deleted": False,
-            f"{prefix}published_at__isnull": False,
-            f"{prefix}published_at__lte": now,
-        },
-    )
+    from engine.publication import live_posts
+
+    return live_posts(prefix)
 
 
 class PostSitemap(Sitemap):

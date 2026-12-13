@@ -71,8 +71,10 @@ def export_sources(sources, fmt: str) -> str:
 
 
 def to_csl_json(sources) -> str:
-    """Native CSL-JSON: a JSON array of each source's stored csl_json."""
-    return json.dumps([s.csl_json for s in sources], indent=2, ensure_ascii=False)
+    """Export a JSON array built from the public citation fields."""
+    return json.dumps(
+        [s._build_csl_json() for s in sources], indent=2, ensure_ascii=False
+    )
 
 
 # ---------------------------------------------------------------------------

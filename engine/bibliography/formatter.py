@@ -152,7 +152,7 @@ def format_citations(
     cache_key = f"citeproc:{style}:{cache_hash}"
 
     cached = cache.get(cache_key)
-    if cached is not None:
+    if cached is not None and not cached.get("is_fallback"):
         return FormattedOutput(**cached)
 
     # Try citeproc-js subprocess
@@ -167,8 +167,9 @@ def format_citations(
         )
         result = _format_fallback(items, citation_clusters)
 
-    # Cache for 24 hours — invalidated when Source records change.
-    cache.set(cache_key, asdict(result), 86400)
+    # Successful renders are content-addressed. Retry transient failures immediately.
+    if not result.is_fallback:
+        cache.set(cache_key, asdict(result), 86400)
     return result
 
 

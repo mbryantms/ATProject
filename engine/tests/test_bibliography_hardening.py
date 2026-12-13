@@ -228,6 +228,7 @@ class CheckSourceUrlsBatchTests(TestCase):
 
     @patch("engine.bibliography.link_checker.check_wayback_machine")
     @patch("engine.bibliography.link_checker.check_url")
+    @patch("engine.models.Source.may_archive", True)
     def test_broken_url_promoted_to_archived(self, mock_check, mock_wayback):
         snapshot = "https://web.archive.org/web/2026/https://example.com/gone"
         mock_check.return_value = {
@@ -249,6 +250,7 @@ class CheckSourceUrlsBatchTests(TestCase):
 
     @patch("engine.bibliography.link_checker.check_wayback_machine")
     @patch("engine.bibliography.link_checker.check_url")
+    @patch("engine.models.Source.may_archive", True)
     def test_broken_url_without_snapshot_stays_broken(self, mock_check, mock_wayback):
         mock_check.return_value = {
             "status": "broken",

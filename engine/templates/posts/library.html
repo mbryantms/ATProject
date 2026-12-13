@@ -10,7 +10,7 @@
     <div class="page-metadata-fields">
       <span class="page-post-count">{{ total_sources }} source{{ total_sources|pluralize }} cited across the site</span>
       <span class="library-export-links">
-        Export:
+        Export entire library
         <a href="{% url 'library-export' fmt='bib' %}">BibTeX</a> ·
         <a href="{% url 'library-export' fmt='ris' %}">RIS</a> ·
         <a href="{% url 'library-export' fmt='json' %}">CSL-JSON</a>
@@ -29,6 +29,7 @@
 
   <form class="library-filter-form" method="get" action="{% url 'library' %}">
     <input type="search" name="q" value="{{ query }}" placeholder="Search title, author, key, or venue…" aria-label="Search the library">
+    <input type="number" min="1" max="9999" name="year" value="{{ current_year }}" placeholder="Year" aria-label="Publication year">
     {% if current_type %}<input type="hidden" name="type" value="{{ current_type }}">{% endif %}
     {% if current_sort != 'cited' %}<input type="hidden" name="sort" value="{{ current_sort }}">{% endif %}
     <button type="submit">Search</button>
@@ -55,10 +56,10 @@
           <span class="reference-text">
             {% if source.first_author %}{{ source.first_author }}{% if source.year %} ({{ source.year }}){% endif %}.{% elif source.year %}({{ source.year }}).{% endif %}
             {% if source.url %}<a href="{{ source.url }}" rel="noopener"><em>{{ source.title }}</em></a>{% else %}<em>{{ source.title }}</em>{% endif %}{% if source.container_title %}. {{ source.container_title }}{% endif %}.
-            <code class="library-key">@{{ source.citation_key }}</code>
+            <a href="{% url 'source-detail' source.citation_key %}"><code class="library-key">@{{ source.citation_key }}</code></a>
           </span>
           {% for file in source.public_files %}
-            <a href="{{ file.file.url }}" class="reference-file-link" target="_blank" rel="noopener">[{{ file.kind|upper }}]</a>
+            <a href="{{ file.get_absolute_url }}" class="reference-file-link" target="_blank" rel="noopener">[{{ file.kind|upper }}]</a>
           {% endfor %}
           {% if source.public_citations %}
             <div class="library-cited-in">

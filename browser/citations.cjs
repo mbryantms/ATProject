@@ -1,0 +1,214 @@
+// Run after npm run build, with Playwright installed. An optional HTML
+// argument substitutes a complete Django-rendered page for the small fixture.
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const html = process.argv[2]
+  ? fs.readFileSync(process.argv[2], 'utf8')
+  : `<!doctype html>
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="/static/css/dist/base.css">
+<link rel="stylesheet" href="/static/css/dist/bibliography.css">
+<script defer src="/static/js/dist/main.js"></script>
+<script defer src="/static/js/dist/citation-tooltip.js"></script>
+<button data-theme-toggle>Theme</button>
+<p style="margin-top:45vh"><a class="citation" href="#ref-one" data-citation-keys="one two">Smith and Taylor</a></p>
+<div style="margin-top:130vh" id="ref-one"><span class="reference-text">City Survey Records <a href="#source">Source</a></span></div>
+<div id="ref-two"><span class="reference-text">Second reference ${'X'.repeat(130)}</span></div>`;
+async function run() {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  try {
+    for (const width of [320, 375, 376, 390, 768, 1440]) {
+      const touch = width < 500;
+      const p = await browser.newPage({
+        viewport: { width, height: 780 },
+        hasTouch: touch,
+        reducedMotion: 'reduce',
+      });
+      p.setDefaultTimeout(3500);
+      const errors = [];
+      p.on('pageerror', (err) => errors.push(err.message));
+      await p.route('**/*', (r) => {
+        const url = new URL(r.request().url());
+        if (url.host !== 'testserver') return r.abort();
+        if (!url.pathname.startsWith('/static/'))
+          return r.fulfill({ contentType: 'text/html', body: html });
+        const path = '.' + url.pathname;
+        return fs.existsSync(path) ? r.fulfill({ path }) : r.abort();
+      });
+      await p.goto('http://testserver/posts/fixture/');
+      await p.evaluate(() => document.fonts.ready);
+      const link = p.locator('a.citation').first();
+      assert.equal(await p.locator('button.citation-preview').count(), 0);
+      const jump = p.locator('.citation-tooltip .citation-bibliography').first();
+      const tip = p.locator('.citation-tooltip');
+      if (process.argv[2]) {
+        await p.screenshot({ path: 'article-' + width + '.png' });
+        const positions = await p
+          .locator('.page-metadata-fields > span')
+          .evaluateAll((nodes) =>
+            nodes.map((node) => Math.round(node.getBoundingClientRect().top)),
+          );
+        assert.ok(
+          Math.max(...positions) - Math.min(...positions) < 6,
+          JSON.stringify({ width, positions }),
+        );
+      }
+      for (const theme of ['light', 'dark', 'auto']) {
+        await p.locator('[data-theme-toggle]').first().click();
+        assert.equal(
+          await p.evaluate(() => document.documentElement.dataset.theme),
+          theme,
+        );
+        await link.evaluate((e) =>
+          e.scrollIntoView({ block: 'center', behavior: 'instant' }),
+        );
+        if (touch) await link.tap();
+        else await link.hover();
+        await tip.waitFor({ state: 'visible' });
+        assert.equal(new URL(p.url()).hash, '');
+        assert.equal(await link.getAttribute('aria-expanded'), 'true');
+        assert.equal(await jump.getAttribute('href'), await link.getAttribute('href'));
+        if (!process.argv[2]) {
+          assert.deepEqual(
+            await tip
+              .locator('.citation-bibliography')
+              .evaluateAll((nodes) => nodes.map((n) => n.hash)),
+            ['#ref-one', '#ref-two'],
+          );
+        }
+        for (const scheme of ['light', 'dark']) {
+          await p.emulateMedia({ colorScheme: scheme });
+          await p.evaluate(
+            () =>
+              new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+              ),
+          );
+          const dark = theme === 'dark' || (theme === 'auto' && scheme === 'dark');
+          const style = await tip.evaluate((e) => {
+            const s = getComputedStyle(e),
+              rect = e.getBoundingClientRect();
+            return {
+              bg: s.backgroundColor,
+              fg: s.color,
+              width: e.clientWidth,
+              scroll: e.scrollWidth,
+              x: rect.x,
+              y: rect.y,
+              r: rect.right,
+              b: rect.bottom,
+              text: e.innerText,
+            };
+          });
+          assert.equal(
+            style.bg,
+            dark ? 'rgba(30, 30, 30, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+          );
+          assert.equal(style.fg, dark ? 'rgb(241, 241, 241)' : 'rgb(0, 0, 0)');
+          assert.match(style.text, /City Survey Records/);
+          assert.ok(
+            style.x >= 0 &&
+              style.y >= 0 &&
+              style.r <= width &&
+              style.b <= 780 &&
+              style.width >= style.scroll - 1,
+            JSON.stringify(style),
+          );
+          if (process.argv[2] && width === 390)
+            await p.screenshot({ path: theme + '-' + scheme + '.png' });
+        }
+        await p.keyboard.press('Escape');
+        await tip.waitFor({ state: 'hidden' });
+        await p.mouse.move(1, 1);
+      }
+      if (process.argv[2]) {
+        assert.equal(await p.locator('.article-abstract').isVisible(), true);
+        const nav = p.locator('.article-contents');
+        assert.ok(await nav.getByText('Contents', { exact: true }).isVisible());
+        assert.equal(
+          await nav.locator('.contents-supplements .section-index').count(),
+          0,
+        );
+        const child = nav.locator('[data-toc-children] a').first();
+        if (await child.count()) {
+          const parent = nav.locator('a').first();
+          assert.ok((await child.boundingBox()).x > (await parent.boundingBox()).x);
+          assert.equal(await child.locator('.section-index').innerText(), '1.1');
+          await child.click();
+          assert.equal(new URL(p.url()).hash, await child.getAttribute('href'));
+          assert.ok(
+            await child.evaluate(
+              (e) => document.activeElement.id === e.dataset.targetId,
+            ),
+          );
+        }
+        assert.equal(await p.locator('#page-metadata summary').count(), 0);
+        assert.equal(await p.locator('.reading-options').isVisible(), true);
+        for (const name of ['reader-large', 'reader-simple', 'reader-left']) {
+          const button = p.locator('[name="' + name + '"]');
+          if (await button.isVisible()) {
+            await button.click();
+            assert.equal(await button.getAttribute('aria-pressed'), 'true');
+            assert.ok(
+              await p.evaluate(
+                () => document.documentElement.scrollWidth <= innerWidth + 1,
+              ),
+            );
+            await button.click();
+          }
+        }
+        await p.locator('.reading-options a[href="#cite-article"]').click();
+        assert.match(p.url(), /#cite-article$/);
+      }
+      if (touch) {
+        await link.tap();
+        await tip.waitFor({ state: 'visible' });
+        await link.tap();
+        await tip.waitFor({ state: 'hidden' });
+        await link.tap();
+        await tip.waitFor({ state: 'visible' });
+        await p.touchscreen.tap(2, 2);
+        await tip.waitFor({ state: 'hidden' });
+        await link.tap();
+        await tip.waitFor({ state: 'visible' });
+        await jump.tap();
+      } else {
+        await link.hover();
+        await tip.waitFor({ state: 'visible' });
+        await jump.click();
+      }
+      await tip.waitFor({ state: 'hidden' });
+      assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
+      await p.locator('.return-citation').first().click();
+      assert.match(p.url(), /#cite-occurrence-/);
+      await p.mouse.move(1, 1);
+      // Enter from the previous focus stop so :focus-visible reflects keyboard use.
+      await link.focus();
+      await p.keyboard.press('Shift+Tab');
+      await p.keyboard.press('Tab');
+      await tip.waitFor({ state: 'visible' });
+      await p.keyboard.press('Tab');
+      assert.ok(await tip.evaluate((el) => el.contains(document.activeElement)));
+      await p.keyboard.press('Escape');
+      await tip.waitFor({ state: 'hidden' });
+      assert.ok(await link.evaluate((el) => el === document.activeElement));
+      await p.keyboard.press('Enter');
+      assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
+      if (!touch) {
+        await p.locator('.return-citation').first().click();
+        await link.click();
+        assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
+      }
+      assert.deepEqual(errors, []);
+      console.log(width, 'passed 6 theme combinations, Escape, keyboard and anchor');
+      await p.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}
+run().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

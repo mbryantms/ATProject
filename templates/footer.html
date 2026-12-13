@@ -1,62 +1,17 @@
 <footer class="site-footer" role="contentinfo">
   <hr class="index-divider index-divider-decorated">
 
-  <div class="footer-epigraph epigraph">
-    <blockquote>
-      <p class="footer-quote-text"></p>
-      <p class="footer-quote-attribution"></p>
-    </blockquote>
-  </div>
-
   <div class="footer-bottom">
-    <span class="footer-copyright">&copy; 2026 Architextual</span>
+    <span class="footer-copyright">&copy; {% now "Y" %} {{ site_settings.site_name }}</span>
     <nav class="footer-nav" aria-label="Footer">
       <a href="/">Home</a>
-      <a href="/tags">Tags</a>
-      <a href="/categories">Categories</a>
-      <a href="/posts">Posts</a>
-      <a href="/series">Series</a>
-      <a href="/about">About</a>
+      <a href="{% url 'tag-list' %}">Tags</a>
+      <a href="{% url 'category-list' %}">Categories</a>
+      <a href="{% url 'post-archive' %}">Posts</a>
+      <a href="{% url 'series-list' %}">Series</a>
+      <a href="{% url 'library' %}">Library</a>
+      <a href="{% url 'about' %}">About</a>
       <a href="{% url 'feed-index' %}" title="RSS and Atom feeds for every section of the site">Feeds</a>
     </nav>
   </div>
 </footer>
-
-<script nonce="{{ csp_nonce }}">
-  (function() {
-    var quotes = [
-      { text: "The limits of my language mean the limits of my world.", author: "Ludwig Wittgenstein" },
-      { text: "A word after a word after a word is power.", author: "Margaret Atwood" },
-      { text: "Read, read, read. Read everything\u2014trash, classics, good and bad, and see how they do it.", author: "William Faulkner" },
-      { text: "The universe is made of stories, not of atoms.", author: "Muriel Rukeyser" },
-      { text: "If you want to be a writer, you must do two things above all others: read a lot and write a lot.", author: "Stephen King" },
-      { text: "We read to know we are not alone.", author: "C.\u2009S. Lewis" },
-      { text: "A book must be the axe for the frozen sea inside us.", author: "Franz Kafka" },
-      { text: "There is no frigate like a book to take us lands away.", author: "Emily Dickinson" },
-      { text: "The only thing that you absolutely have to know, is the location of the library.", author: "Albert Einstein" },
-      { text: "I cannot live without books.", author: "Thomas Jefferson" },
-      { text: "One must be an inventor to read well.", author: "Ralph Waldo Emerson" },
-      { text: "Language is the house of being.", author: "Martin Heidegger" },
-      { text: "Words are, of course, the most powerful drug used by mankind.", author: "Rudyard Kipling" },
-      { text: "The art of writing is the art of discovering what you believe.", author: "Gustave Flaubert" },
-      { text: "To write well, express yourself like the common people, but think like a wise man.", author: "Aristotle" },
-      { text: "Either write something worth reading or do something worth writing.", author: "Benjamin Franklin" },
-      { text: "The difference between the right word and the almost right word is the difference between lightning and a lightning bug.", author: "Mark Twain" },
-      { text: "The purpose of a writer is to keep civilization from destroying itself.", author: "Albert Camus" },
-      { text: "It is the mark of an educated mind to be able to entertain a thought without accepting it.", author: "Aristotle" },
-      { text: "A mind stretched by a new idea can never go back to its original dimensions.", author: "Olver Wendell Holmes" },
-      { text: "The greatest enemy of knowledge is not ignorance — it is the illusion of knowledge.", author: "Stephen Hawking" },
-      { text: "Real knowledge is to know the extent of one's ignorance.", author: "Confucius`" },
-      { text: "What we know is a drop; what we don't know is an ocean.", author: "Isaac Newton" },
-      { text: "An investment in knowledge pays the best interest.", author: "Benjamin Franklin" },
-      { text: "Facts do not cease to exist because they are ignored.", author: "Aldous Huxley" },
-    ];
-    var q = quotes[Math.floor(Math.random() * quotes.length)];
-    var textEl = document.querySelector('.footer-quote-text');
-    var attrEl = document.querySelector('.footer-quote-attribution');
-    if (textEl && attrEl) {
-      textEl.textContent = q.text;
-      attrEl.textContent = q.author;
-    }
-  })();
-</script>

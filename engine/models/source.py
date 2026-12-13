@@ -14,13 +14,15 @@ import logging
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, RegexValidator
-from django.db import models
+from django.db import models, transaction
 
+from engine.archive_storage import ArchiveStorage
 from engine.bibliography.citation_keys import (
     CITATION_KEY_PATTERN,
     generate_citation_key,
     resolve_collision,
 )
+from engine.publication import live_posts
 
 from .base import (
     SoftDeleteManager,
@@ -119,11 +121,7 @@ class SourceQuerySet(SoftDeleteQuerySet):
 
     def cited_publicly(self):
         """Sources cited in at least one published, public, live post."""
-        return self.filter(
-            post_citations__post__is_deleted=False,
-            post_citations__post__status="published",
-            post_citations__post__visibility="public",
-        ).distinct()
+        return self.filter(live_posts("post_citations__post__")).distinct()
 
 
 class SourceManager(SoftDeleteManager):
@@ -182,7 +180,7 @@ def source_search_vector():
     file_text = Left(
         Coalesce(
             Subquery(
-                SourceFile.objects.filter(source=OuterRef("pk"))
+                SourceFile.objects.filter(source=OuterRef("pk"), is_public=True)
                 .exclude(extracted_text="")
                 .values("source")
                 .annotate(
@@ -203,7 +201,6 @@ def source_search_vector():
             Cast("authors", models.TextField()), weight="B", config="english"
         )
         + SearchVector("abstract", weight="C", config="english")
-        + SearchVector("note", weight="C", config="english")
         + SearchVector(file_text, weight="D", config="english")
     )
 
@@ -321,9 +318,13 @@ class Source(TimeStampedModel, SoftDeleteModel):
     # -- Content --
     abstract = models.TextField(blank=True)
     language = models.CharField(max_length=12, default="en", blank=True)
+    archive_consent = models.BooleanField(
+        default=False,
+        help_text="Allow external Wayback submission of this public URL when cited publicly. Requires site opt-in.",
+    )
     note = models.TextField(
         blank=True,
-        help_text="General notes about this source.",
+        help_text="Internal notes. Excluded from public search and citation exports.",
     )
 
     # -- Canonical CSL-JSON (auto-synced on save) --
@@ -392,6 +393,21 @@ class Source(TimeStampedModel, SoftDeleteModel):
     def __str__(self):
         return f"{self.citation_key}: {self.title[:80]}"
 
+    @property
+    def may_archive(self):
+        from urllib.parse import urlsplit
+
+        from django.conf import settings
+
+        if not (settings.WAYBACK_AUTO_SUBMIT and self.archive_consent and self.url):
+            return False
+        url = urlsplit(self.url)
+        return (
+            url.scheme in ("http", "https")
+            and not (url.query or url.fragment or url.username or url.password)
+            and Source.objects.cited_publicly().filter(pk=self.pk).exists()
+        )
+
     def _generate_citation_key(self):
         """Auto-generate a citation key from author + year + title."""
         base_key = generate_citation_key(
@@ -418,11 +434,17 @@ class Source(TimeStampedModel, SoftDeleteModel):
 
         self.csl_json = self._build_csl_json()
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
         # Safety fallback for programmatic use that skips clean()
         if not self.citation_key:
             self.citation_key = self._generate_citation_key()
 
+        if kwargs.get("update_fields") is not None:
+            fields = set(kwargs["update_fields"])
+            if "url" in fields:
+                fields.update({"url_archive", "url_status", "archive_consent"})
+            kwargs["update_fields"] = fields | {"csl_json"}
         # Auto-rebuild CSL-JSON from structured fields
         self.csl_json = self._build_csl_json()
 
@@ -478,8 +500,6 @@ class Source(TimeStampedModel, SoftDeleteModel):
             csl["abstract"] = self.abstract
         if self.language:
             csl["language"] = self.language
-        if self.note:
-            csl["note"] = self.note
 
         return csl
 
@@ -565,7 +585,8 @@ class SourceFile(TimeStampedModel):
         related_name="files",
     )
     file = models.FileField(
-        upload_to="sources/%Y/%m/",
+        storage=ArchiveStorage(),
+        upload_to="research/%Y/%m/",
         validators=[
             FileExtensionValidator(allowed_extensions=ARCHIVE_ALLOWED_EXTENSIONS)
         ],
@@ -584,9 +605,8 @@ class SourceFile(TimeStampedModel):
         help_text='Optional role label, e.g. "Preprint", "Supplement".',
     )
     is_public = models.BooleanField(
-        default=True,
-        help_text="Show a link to this file in rendered bibliographies. "
-        "Note: media storage itself is public — this only controls rendering.",
+        default=False,
+        help_text="I have permission to share this file with readers of published articles.",
     )
     provenance = models.CharField(
         max_length=10,
@@ -615,6 +635,11 @@ class SourceFile(TimeStampedModel):
     def __str__(self):
         return f"{self.source.citation_key}: {self.original_filename or self.file.name}"
 
+    def get_absolute_url(self):
+        from django.urls import reverse
+
+        return reverse("source-download", args=[self.pk, self.extension])
+
     @property
     def extension(self) -> str:
         name = self.original_filename or self.file.name or ""
@@ -625,6 +650,22 @@ class SourceFile(TimeStampedModel):
         super().clean()
         if not self.file:
             return
+        from django.conf import settings
+
+        if not self.file._committed:
+            if not settings.TESTING and (
+                not settings.PRIVATE_ARCHIVE_BUCKET
+                or settings.PRIVATE_ARCHIVE_BUCKET == settings.AWS_STORAGE_BUCKET_NAME
+            ):
+                raise ValidationError(
+                    {
+                        "file": "Configure a separate PRIVATE_ARCHIVE_BUCKET before uploading."
+                    }
+                )
+            if self.file.size > settings.ASSET_MAX_SIZES["document"]:
+                raise ValidationError(
+                    {"file": "Archive file exceeds the document limit."}
+                )
         ext = (self.file.name or "").rsplit(".", 1)[-1].lower()
         try:
             self.file.seek(0)
@@ -644,12 +685,26 @@ class SourceFile(TimeStampedModel):
                 )
 
     def save(self, *args, **kwargs):
+        if self.file and not self.file._committed:
+            self.clean()
         file_changed = self._sync_file_metadata()
         # Signal hook: enqueue text extraction for new/replaced files
+        if file_changed and self.pk:
+            self.extracted_text = ""
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {
+                    "file",
+                    "sha256",
+                    "size",
+                    "kind",
+                    "original_filename",
+                    "extracted_text",
+                }
         self._needs_extraction = file_changed and not self.extracted_text
         if file_changed:
             self._dedupe_against_existing()
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            super().save(*args, **kwargs)
 
     def _sync_file_metadata(self) -> bool:
         """Fill original_filename/size/kind/sha256; return True if file is new/changed."""
@@ -664,12 +719,12 @@ class SourceFile(TimeStampedModel):
                 .first()
                 or ""
             )
-        if self.file.name == old_name and self.sha256:
+        if self.file._committed and self.file.name == old_name and self.sha256:
             return False  # Unchanged file, metadata already recorded
 
         import os
 
-        if not self.original_filename:
+        if not self.original_filename or self.pk:
             self.original_filename = os.path.basename(self.file.name)
         self.kind = _EXTENSION_KINDS.get(self.extension, SourceFileKind.OTHER)
 
@@ -698,7 +753,7 @@ class SourceFile(TimeStampedModel):
         if not self.sha256:
             return
         duplicate = (
-            SourceFile.objects.filter(sha256=self.sha256)
+            SourceFile.objects.filter(sha256=self.sha256, file__startswith="research/")
             .exclude(pk=self.pk)
             .exclude(file="")
             .first()

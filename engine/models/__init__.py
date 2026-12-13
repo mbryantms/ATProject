@@ -49,6 +49,7 @@ from .post import (
     PostRevision,
     PostSimilarity,
     PostSlugHistory,
+    PublishedEdition,
 )
 
 # Settings
@@ -95,6 +96,7 @@ __all__ = [
     "PostManager",
     "InternalLink",
     "PostRevision",
+    "PublishedEdition",
     "PostSimilarity",
     "PostSlugHistory",
     # Page
