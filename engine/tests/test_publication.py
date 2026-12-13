@@ -384,6 +384,9 @@ class PublishingTests(TestCase):
         article = Post.objects.create(
             title="Where the old waterfront went",
             subtitle="A map in two parts",
+            certainty=8,
+            importance=10,
+            rating="7.25",
             author=author,
             status="published",
             completion_status="finished",
@@ -398,9 +401,39 @@ class PublishingTests(TestCase):
         self.assertContains(response, "article-contents")
         from bs4 import BeautifulSoup
 
-        nav = BeautifulSoup(response.content, "html.parser").select_one(
-            ".article-contents"
+        soup = BeautifulSoup(response.content, "html.parser")
+        nav = soup.select_one(".article-contents")
+        ratings = soup.select(".article-ratings svg")
+        self.assertEqual([svg.text.strip() for svg in ratings], ["8", "10"])
+        self.assertIn("8 out of 10", ratings[0]["aria-label"])
+        certainty, importance = [
+            tip.get_text(" ", strip=True)
+            for tip in soup.select(".article-ratings .tooltip-content")
+        ]
+        self.assertIn("8 out of 10", certainty)
+        self.assertIn("facts are accurate", certainty)
+        self.assertIn("conclusions are sound", certainty)
+        self.assertIn("10 out of 10", importance)
+        self.assertIn("wider public", importance)
+        self.assertNotIn("7.25", soup.select_one("#page-metadata").get_text())
+        history = soup.select_one(".page-date-range .publication-history")
+        self.assertEqual(history["href"], article.get_absolute_url() + "history/")
+        self.assertIn("Publication history", history["aria-label"])
+        self.assertFalse(history.get_text(strip=True))
+        dates, clock = soup.select(".page-date-range .tooltip-trigger")
+        self.assertTrue(dates.find("time"))
+        self.assertIsNone(dates.find("a"))
+        self.assertEqual(clock.find("a"), history)
+        self.assertNotEqual(dates["data-tooltip-target"], clock["data-tooltip-target"])
+        self.assertNotIn(
+            "history", soup.find(id=dates["data-tooltip-target"]).get_text().lower()
         )
+        self.assertEqual(
+            soup.find(id=clock["data-tooltip-target"]).get_text(strip=True),
+            "View publication history",
+        )
+        self.assertTrue(history.select_one('svg[aria-hidden="true"]'))
+        self.assertEqual(len(soup.select(".publication-history")), 1)
         self.assertEqual(
             [tag.get_text(strip=True) for tag in nav.select(".section-index")],
             ["1", "1.1", "1.1.1", "1.2", "2"],

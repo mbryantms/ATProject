@@ -1,0 +1,11 @@
+<div class="find-tips">
+  <strong>Search the archive</strong>
+  <p>Use quotes for a phrase, a minus sign to exclude a word, or paste a DOI or citation key.</p>
+  <dl>
+    <dt>Article</dt><dd><a href="{% url 'search' %}?q=title%3Amarkup">title:markup</a></dd>
+    <dt>Author</dt><dd><a href="{% url 'search' %}?q=author%3A%22Matthew%20Bryant%22">author:"Matthew Bryant"</a></dd>
+    <dt>Topic</dt><dd><a href="{% url 'search' %}?q=tag%3Amarkup">tag:markup</a></dd>
+    <dt>Library</dt><dd><a href="{% url 'search' %}?q=source%3AVaswani">source:Vaswani</a></dd>
+    <dt>Citing articles</dt><dd><a href="{% url 'search' %}?q=cites%3Avaswani2023attention">cites:vaswani2023attention</a></dd>
+  </dl>
+</div>

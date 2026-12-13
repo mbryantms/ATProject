@@ -432,7 +432,6 @@ def update_post_derived_content(self, post_id: int):
     This is called after a Post is saved to offload slow processing.
     Also updates the search vector for full-text search.
     """
-    from django.contrib.postgres.search import SearchVector
     from django.core.cache import cache
     from django.db import transaction
 
@@ -462,18 +461,10 @@ def update_post_derived_content(self, post_id: int):
             if post.abstract
             else ""
         )
-        # Build search vector with weighted fields:
-        # A = highest weight (title)
-        # B = high weight (subtitle, description)
-        # C = medium weight (abstract)
-        # D = lowest weight (content)
-        search_vector = (
-            SearchVector("title", weight="A", config="english")
-            + SearchVector("subtitle", weight="B", config="english")
-            + SearchVector("description", weight="B", config="english")
-            + SearchVector("abstract", weight="C", config="english")
-            + SearchVector("content_markdown", weight="D", config="english")
-        )
+        from .search.passages import extract_document, post_vector, store_document
+
+        document = extract_document(html)
+        search_vector = post_vector(document)
 
         from .bibliography.extractor import update_post_citations
 
@@ -489,6 +480,7 @@ def update_post_derived_content(self, post_id: int):
             )
             if not updated:
                 return {"success": False, "superseded": True}
+            store_document(post, document)
             if "resolved_citations" in context:
                 update_post_citations(post, context["resolved_citations"])
             if post.is_published and post.visibility == Post.Visibility.PUBLIC:
@@ -639,22 +631,15 @@ def rebuild_search_vectors():
     Returns:
         Dict with rebuild results
     """
-    from django.contrib.postgres.search import SearchVector
-
     from .models import Post, Source
     from .models.source import source_search_vector
+    from .search.passages import reindex
 
-    # Build search vector with weighted fields
-    search_vector = (
-        SearchVector("title", weight="A", config="english")
-        + SearchVector("subtitle", weight="B", config="english")
-        + SearchVector("description", weight="B", config="english")
-        + SearchVector("abstract", weight="C", config="english")
-        + SearchVector("content_markdown", weight="D", config="english")
-    )
-
-    # Update all posts
-    updated = Post.all_objects.update(search_vector=search_vector)
+    updated = 0
+    for post in Post.objects.only(
+        "pk", "render_generation", "content_html_cached", "render_pending"
+    ).iterator(chunk_size=50):
+        updated += reindex(post)
 
     # Update all sources (bibliography library)
     sources_updated = Source.all_objects.update(search_vector=source_search_vector())

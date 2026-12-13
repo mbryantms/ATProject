@@ -49,6 +49,53 @@ async function checkArticleType(page) {
   assert.ok(Math.max(...result.widths) - Math.min(...result.widths) < 1);
 }
 
+// Move a full-width block through the navigator in both directions.
+async function checkNavigatorClearance(page, widget) {
+  const box = await widget.boundingBox();
+  const start = await page.evaluate(
+    (initialTop) => {
+      const block = document.createElement('div');
+      block.id = 'clearance-test';
+      block.className = 'width-full';
+      block.style.cssText = 'position:absolute; height:48px; left:0; top:0; width:100%';
+      const body = document.querySelector('#markdownBody');
+      body.append(block);
+      block.style.top = initialTop - block.getBoundingClientRect().top + 'px';
+      return scrollY;
+    },
+    box.y + box.height + 40,
+  );
+  const block = page.locator('#clearance-test');
+  const place = async (y, visible) => {
+    await block.evaluate(async (el, top) => {
+      window.scrollBy(0, el.getBoundingClientRect().top - top);
+      for (let i = 0; i < 3; i++) {
+        await new Promise(requestAnimationFrame);
+      }
+    }, y);
+    assert.equal(await widget.isVisible(), visible, 'Navigator at block top ' + y);
+  };
+  const below = box.y + box.height;
+  const above = box.y - 48;
+  await place(below + 32, true);
+  await widget.locator('button').click();
+  await widget.locator('#section-outline').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await place(below + 4, false);
+  await place(below + 11, false);
+  await place(below + 20, true);
+  await place(box.y + 20, false);
+  await place(above - 20, true);
+  await place(above - 4, false);
+  await place(below + 32, true);
+  await place(box.y + 20, false);
+  await block.evaluate((el, y) => {
+    el.remove();
+    window.scrollTo(0, y);
+  }, start);
+  await widget.waitFor({ state: 'visible' });
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
@@ -78,6 +125,58 @@ async function run() {
       const tip = p.locator('.citation-tooltip');
       if (process.argv[2]) {
         await p.screenshot({ path: 'article-' + width + '.png' });
+        const history = p.locator('.page-date-range .publication-history');
+        assert.ok(await history.isVisible());
+        const dates = p.locator('.page-date-range .tooltip-trigger').first();
+        assert.equal(await dates.locator('a').count(), 0);
+        assert.notEqual(
+          await dates.getAttribute('aria-describedby'),
+          await history.getAttribute('aria-describedby'),
+        );
+        assert.ok(await p.locator('.history-divider').isVisible());
+        assert.equal(
+          await history.locator('svg').evaluate((el) => getComputedStyle(el).fill),
+          'none',
+        );
+        assert.equal(await p.locator('.article-ratings svg').count(), 2);
+        assert.ok(
+          await p
+            .locator('.article-ratings')
+            .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        );
+        for (const selector of [
+          '.page-date-range',
+          '.page-status',
+          '.reading-time',
+          '.page-bibliography',
+          '.article-ratings',
+        ]) {
+          const triggers = await p.locator(selector + ' .tooltip-trigger').all();
+          assert.equal(
+            triggers.length,
+            ['.article-ratings', '.page-date-range'].includes(selector) ? 2 : 1,
+          );
+          for (const trigger of triggers) {
+            const id = await trigger.getAttribute('data-tooltip-target');
+            const tooltip = p.locator('#' + id);
+            const target = p.locator('[aria-describedby="' + id + '"]');
+            await target.focus();
+            await tooltip.waitFor({ state: 'visible' });
+            await p.locator('#' + id + '[data-popper-placement]').waitFor();
+            const bounds = await tooltip.boundingBox();
+            assert.ok(
+              bounds.x >= 0 && bounds.x + bounds.width <= width + 1,
+              JSON.stringify({ width, selector, bounds }),
+            );
+            await p.keyboard.press('Escape');
+            await tooltip.waitFor({ state: 'hidden' });
+            if (!touch) {
+              await trigger.hover();
+              await tooltip.waitFor({ state: 'visible' });
+              await p.keyboard.press('Escape');
+            }
+          }
+        }
         const positions = await p
           .locator('.page-metadata-fields > span')
           .evaluateAll((nodes) =>
@@ -226,6 +325,14 @@ async function run() {
           0,
         );
         await checkArticleType(p);
+        const description = p.locator('#page-metadata .page-description p');
+        if (await description.count()) {
+          const style = await description.evaluate((el) => [
+            getComputedStyle(el).textAlign,
+            parseFloat(getComputedStyle(el).textIndent),
+          ]);
+          assert.deepEqual(style, ['start', 0]);
+        }
         const settings = p.locator('#sidebar .reader-trigger');
         assert.equal(await p.locator('.reading-options').isVisible(), false);
         await settings.click();
@@ -239,8 +346,10 @@ async function run() {
         ]) {
           const button = p.locator('[name="' + name + '"]');
           if (await button.isVisible()) {
+            const defaultOn = name === 'reader-wide' && width >= 1024;
+            assert.equal(await button.getAttribute('aria-pressed'), String(defaultOn));
             await button.click();
-            assert.equal(await button.getAttribute('aria-pressed'), 'true');
+            assert.equal(await button.getAttribute('aria-pressed'), String(!defaultOn));
             if (name === 'reader-large' || name === 'reader-wide')
               await checkArticleType(p);
             assert.ok(
@@ -267,6 +376,19 @@ async function run() {
             .filter({ hasText: 'Map scales' })
             .waitFor();
           assert.equal(await trail.count(), 2);
+          const [parentSize, childSize, stepSize, outlineSize] = await widget.evaluate(
+            (el) =>
+              [
+                '.rp-trail a:first-child',
+                '.rp-trail a:last-child',
+                '.rp-steps a',
+                'button',
+              ].map((sel) =>
+                parseFloat(getComputedStyle(el.querySelector(sel)).fontSize),
+              ),
+          );
+          assert.equal(childSize, parentSize);
+          assert.ok(outlineSize < stepSize && stepSize <= childSize);
           await widget.locator('button').click();
           assert.equal(
             await widget.locator('#section-outline a').count(),
@@ -277,6 +399,7 @@ async function run() {
             await widget.locator('button').getAttribute('aria-expanded'),
             'false',
           );
+          await checkNavigatorClearance(p, widget);
           const next = widget.locator('[rel="next"]');
           const destination = await next.getAttribute('href');
           await next.click();

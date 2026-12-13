@@ -44,24 +44,36 @@ if (article && settings) {
   }
   document.addEventListener('click', dismiss);
   document.addEventListener('focusin', dismiss);
+  const desktop = matchMedia('(min-width: 1024px)');
   for (const control of tools.querySelectorAll('button[name]')) {
     const field = control.name;
     const apply = (enabled) => {
       document.documentElement.classList.toggle(field, enabled);
+      if (field === 'reader-wide')
+        document.documentElement.classList.toggle('reader-narrow', !enabled);
       control.setAttribute('aria-pressed', String(enabled));
     };
-    let enabled = false;
+    let saved;
     try {
-      enabled = localStorage.getItem(field) === '1';
+      saved = localStorage.getItem(field);
     } catch {
       /* optional */
     }
+    const wide = field === 'reader-wide';
+    let enabled = saved == null ? wide && desktop.matches : saved === '1';
     apply(enabled);
+    if (wide)
+      desktop.addEventListener('change', () => {
+        if (saved != null) return;
+        enabled = desktop.matches;
+        apply(enabled);
+      });
     control.addEventListener('click', () => {
       enabled = !enabled;
+      saved = enabled ? '1' : '0';
       apply(enabled);
       try {
-        localStorage.setItem(field, enabled ? '1' : '0');
+        localStorage.setItem(field, saved);
       } catch {
         /* optional */
       }

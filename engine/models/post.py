@@ -823,6 +823,17 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         return len(re.findall(r"\w+", text))
 
 
+class ArticleSearchDocument(models.Model):
+    """Readable passages of the last completed render, outside the hot post row."""
+
+    post = models.OneToOneField(
+        Post, primary_key=True, related_name="search_document", on_delete=models.CASCADE
+    )
+    generation = models.PositiveBigIntegerField()
+    passages = models.JSONField(default=list)
+    occurrences = models.JSONField(default=dict)
+
+
 class PostSlugHistory(models.Model):
     """Maps a post's previous slugs to the post, so old permalinks 301-redirect.
 

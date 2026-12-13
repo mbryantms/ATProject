@@ -42,6 +42,7 @@ from .page import Page, PageFeaturedCategory, PageFeaturedTag
 
 # Post models
 from .post import (
+    ArticleSearchDocument,
     InternalLink,
     Post,
     PostManager,
@@ -91,6 +92,7 @@ __all__ = [
     "Category",
     "Series",
     # Post
+    "ArticleSearchDocument",
     "Post",
     "PostQuerySet",
     "PostManager",

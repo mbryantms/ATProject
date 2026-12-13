@@ -10,6 +10,6 @@
   {% if source.url_archive %}<a href="{{ source.url_archive }}">Archived copy</a>{% endif %}
   {% for file in files %}<a href="{{ file.get_absolute_url }}">{{ file.label|default:file.kind }}</a> {% endfor %}
   <h2>Cited in</h2>
-  <ul>{% for c in citations %}<li><a href="{{ c.post.get_absolute_url }}#ref-{{ source.citation_key }}">{{ c.post.title }}</a>{% if c.annotation %} — {{ c.annotation }}{% endif %}</li>{% endfor %}</ul>
+  <ul>{% for c in citations %}<li><a href="{{ c.post.get_absolute_url }}#ref-{{ source.citation_key }}">{{ c.post.title }}</a>{% for link in c.links %} <a href="{{ link }}" aria-label="Citation {{ forloop.counter }} in {{ c.post.title }}">↩{{ forloop.counter }}</a>{% endfor %}{% if c.annotation %} — {{ c.annotation }}{% endif %}</li>{% endfor %}</ul>
 </div>
 {% endblock %}

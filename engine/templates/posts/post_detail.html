@@ -42,9 +42,6 @@
     {% if post.evidence_note %}
     <aside class="article-record"><strong>Evidence and limitations</strong> {{ post.evidence_note|linebreaksbr }}</aside>
     {% endif %}
-    {% if post.visibility == "public" and post.is_published %}
-      <p class="publication-history"><a href="{% url 'article-history' post.slug %}">Publication history</a></p>
-    {% endif %}
     {% if post.series %}
     <div class="section-divider-arabesque">
       <svg class="section-divider-left" viewBox="0 0 157 14" aria-hidden="true">

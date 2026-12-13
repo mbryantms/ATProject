@@ -23,8 +23,9 @@ window.FloatingUIDOM = {
 document.addEventListener('DOMContentLoaded', function () {
   // Store active tooltip instances
   const tooltipInstances = new Map();
+  let dismissMetadata;
 
-  // Initialize all tooltips2
+  // Initialize all tooltips
   function initTooltips() {
     const triggers = document.querySelectorAll('[data-tooltip-target]');
 
@@ -47,9 +48,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function createTooltipInstance(trigger, tooltip, config) {
     let showTimeout, hideTimeout, cleanup;
+    const events = new AbortController();
+    const { signal } = events;
+    const metadata = trigger.closest('#page-metadata');
 
     const show = () => {
       clearTimeout(hideTimeout);
+      clearTimeout(showTimeout);
+      if (tooltip.style.display === 'block') return;
 
       if (config.delay) {
         showTimeout = setTimeout(() => showTooltip(), config.delay);
@@ -60,10 +66,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const hide = () => {
       clearTimeout(showTimeout);
+      clearTimeout(hideTimeout);
       hideTimeout = setTimeout(() => hideTooltip(), 100);
     };
 
     const showTooltip = async () => {
+      if (metadata) {
+        dismissMetadata?.();
+        dismissMetadata = hideTooltip;
+      }
       tooltip.style.display = 'block';
 
       // Configure middleware
@@ -72,6 +83,7 @@ document.addEventListener('DOMContentLoaded', function () {
         flip(),
         shift({ padding: 8, limiter: limitShift({ offset: 4 }) }),
         size({
+          padding: 8,
           apply({ availableWidth, elements }) {
             Object.assign(elements.floating.style, {
               maxWidth: Math.min(availableWidth, 360) + 'px', // clamp to viewport
@@ -96,6 +108,7 @@ document.addEventListener('DOMContentLoaded', function () {
         },
       );
 
+      if (tooltip.style.display !== 'block' || signal.aborted) return;
       // Apply positioning
       Object.assign(tooltip.style, {
         left: `${x}px`,
@@ -144,6 +157,9 @@ document.addEventListener('DOMContentLoaded', function () {
       });
     };
     const hideTooltip = () => {
+      clearTimeout(showTimeout);
+      clearTimeout(hideTimeout);
+      if (dismissMetadata === hideTooltip) dismissMetadata = null;
       tooltip.style.display = 'none';
       if (cleanup) {
         cleanup();
@@ -153,10 +169,30 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Event listeners based on trigger type
     if (config.trigger === 'hover') {
-      trigger.addEventListener('mouseenter', show);
-      trigger.addEventListener('mouseleave', hide);
-      tooltip.addEventListener('mouseenter', () => clearTimeout(hideTimeout));
-      tooltip.addEventListener('mouseleave', hide);
+      trigger.addEventListener('mouseenter', show, { signal });
+      trigger.addEventListener('mouseleave', hide, { signal });
+      tooltip.addEventListener('mouseenter', () => clearTimeout(hideTimeout), {
+        signal,
+      });
+      tooltip.addEventListener('mouseleave', hide, { signal });
+
+      if (metadata) {
+        // Linked metadata keeps its native tab stop and click destination.
+        const links = trigger.querySelectorAll('a[href]');
+        if (!links.length) trigger.tabIndex = 0;
+        for (const target of links.length ? links : [trigger]) {
+          target.setAttribute('aria-describedby', tooltip.id);
+        }
+        trigger.addEventListener('focusin', show, { signal });
+        trigger.addEventListener('focusout', hideTooltip, { signal });
+        trigger.addEventListener(
+          'click',
+          (e) => {
+            if (e.target.closest('a')) hideTooltip();
+          },
+          { signal },
+        );
+      }
     } else if (config.trigger === 'click') {
       trigger.addEventListener('click', (e) => {
         e.preventDefault();
@@ -181,13 +217,19 @@ document.addEventListener('DOMContentLoaded', function () {
     return {
       show,
       hide,
+      dismiss: hideTooltip,
       destroy: () => {
-        if (cleanup) cleanup();
-        clearTimeout(showTimeout);
-        clearTimeout(hideTimeout);
+        events.abort();
+        hideTooltip();
       },
     };
   }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      tooltipInstances.forEach((instance) => instance.dismiss());
+    }
+  });
 
   // API for manual tooltip control
   window.Tooltip = {

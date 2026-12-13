@@ -121,18 +121,62 @@ document.addEventListener('DOMContentLoaded', () => {
     adjacent(next, sections[index + 1], 'Next');
   }
 
-  // Do not cover full-width figures or left-margin notes.
-  const overlaps = new Set();
-  const observe = new IntersectionObserver((changes) => {
+  // The viewport is only a shortlist. A table low on the page can be
+  // hundreds of pixels from the navigator, even on a short display.
+  const nearby = new Set();
+  const observer = new IntersectionObserver(
+    (changes) => {
+      for (const change of changes) {
+        if (change.isIntersecting) nearby.add(change.target);
+        else nearby.delete(change.target);
+      }
+      schedule();
+    },
+    { rootMargin: '100px 0px' },
+  );
+  const obstacles = '.width-full, #sidenote-column-left .sidenote';
+  const resize = new ResizeObserver(schedule);
+  function track(item) {
+    observer.observe(item);
+    resize.observe(item);
+  }
+  body.querySelectorAll(obstacles).forEach(track);
+
+  // The full-width renderer can add blocks after the initial page load.
+  new MutationObserver((changes) => {
     for (const change of changes) {
-      if (change.isIntersecting) overlaps.add(change.target);
-      else overlaps.delete(change.target);
+      for (const node of change.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(obstacles)) track(node);
+        node.querySelectorAll(obstacles).forEach(track);
+      }
     }
-    schedule();
-  });
-  body
-    .querySelectorAll('.width-full, #sidenote-column-left .sidenote')
-    .forEach((item) => observe.observe(item));
+  }).observe(body, { childList: true, subtree: true });
+
+  function obstructed() {
+    if (!nearby.size) return false;
+    // Require a little more space to return than to hide to avoid flicker.
+    const gap = nav.style.visibility === 'hidden' ? 16 : 8;
+    const box = nav.getBoundingClientRect();
+    // The manually opened outline is a temporary overlay. Opening it must
+    // not cause the button and the outline to immediately disappear.
+    const bottom = outline.hidden
+      ? box.bottom
+      : Math.min(box.bottom, outline.getBoundingClientRect().top + nav.scrollTop);
+    for (const item of nearby) {
+      const rect = item.getBoundingClientRect();
+      if (
+        rect.width &&
+        rect.height &&
+        rect.left < box.right &&
+        rect.right > box.left &&
+        rect.top < bottom + gap &&
+        rect.bottom > box.top - gap
+      )
+        return true;
+    }
+    return false;
+  }
 
   let frame;
   function update() {
@@ -141,11 +185,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const visible =
       (wide.matches || mobile.matches) &&
       contents.getBoundingClientRect().bottom < 0 &&
-      bounds.bottom > 100 &&
-      !overlaps.size;
+      bounds.bottom > 100;
     if (!visible) {
       if (!nav.hidden) showOutline(false);
       nav.hidden = true;
+      nav.style.visibility = '';
       return;
     }
     nav.hidden = false;
@@ -173,12 +217,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const atEnd =
       window.scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
     select(atEnd ? sections.length - 1 : Math.max(0, start - 1));
+
+    // Keep measuring the current trail while it is out of sight. Using
+    // display:none here would erase the box needed to decide when to return.
+    const blocked = obstructed();
+    if (blocked && !outline.hidden) showOutline(false);
+    nav.style.visibility = blocked ? 'hidden' : '';
   }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
-  new ResizeObserver(schedule).observe(body);
+  resize.observe(body);
+  resize.observe(nav);
   update();
 });
