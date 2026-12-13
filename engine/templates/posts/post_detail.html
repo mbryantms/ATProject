@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load markdown_tags static %}
+{% load markdown_tags %}
 
 {% block body_class %} class="article-view"{% endblock %}
 {% block title %}
@@ -38,24 +38,25 @@
     {% else %}
       {% markdown_with_context post.content_markdown %}
     {% endif %}
-    {% include "posts/series_nav.html" %}
     {% if post.evidence_note %}
     <aside class="article-record"><strong>Evidence and limitations</strong> {{ post.evidence_note|linebreaksbr }}</aside>
     {% endif %}
-    {% if post.series %}
-    <div class="section-divider-arabesque">
-      <svg class="section-divider-left" viewBox="0 0 157 14" aria-hidden="true">
-        <use href="{% static 'img/ornament/sequential-nav-icons-arabesque.svg' %}#direction"></use>
-      </svg>
-      <svg class="section-divider-center" viewBox="0 0 78.6 20" aria-hidden="true">
-        <use href="{% static 'img/ornament/sequential-nav-icons-arabesque.svg' %}#center"></use>
-      </svg>
-      <svg class="section-divider-right" viewBox="0 0 157 14" aria-hidden="true">
-        <use href="{% static 'img/ornament/sequential-nav-icons-arabesque.svg' %}#direction"></use>
-      </svg>
-    </div>
+    {% if series_prev or series_next or backlinks_count or similar_posts_count %}
+      <div class="article-ending">
+        <div class="ending-divider" aria-hidden="true">✧</div>
+        {% if series_prev or series_next %}
+          {% include "posts/series_nav.html" %}
+        {% endif %}
+        {% if backlinks_count or similar_posts_count %}
+          <section class="article-connections">
+            <h2>Connections</h2>
+            <div class="connection-groups">
+              {% include "posts/backlinks.html" %}
+              {% include "posts/similar_posts.html" %}
+            </div>
+          </section>
+        {% endif %}
+      </div>
     {% endif %}
-    {% include "posts/backlinks.html" %}
-    {% include "posts/similar_posts.html" %}
   </div>
 {% endblock content %}

@@ -119,7 +119,10 @@ async function run(browser) {
   await p.goto(search + '?q=Vaswani');
   await p.locator('.find-passage').first().click();
   await p.waitForURL((url) => url.hash === '#figure-references');
-  await p.locator('.search-highlight-banner').waitFor();
+  const navigator = p.locator('.search-highlight-banner');
+  await navigator.waitFor();
+  assert.equal(await navigator.locator('mark').textContent(), 'Vaswani');
+  assert.match(await navigator.getByRole('status').innerText(), /^\d+ of \d+$/);
   assert.ok(await p.locator('mark.find-current').count());
   await p.locator('[aria-label="Next match"]').click();
   await p.locator('[aria-label="Clear highlights"]').click();
@@ -170,6 +173,41 @@ async function run(browser) {
   await basic.locator('.find-field button').click();
   await basic.locator('.find-passage').waitFor();
   assert.equal(await basic.locator('.find-title').count(), 2);
+  const article = await page({ hasTouch: true });
+  const longTerm = 'Dépôt Légal and accented characters';
+  const query = new URLSearchParams({ highlight: longTerm });
+  query.append('highlight', 'Inline');
+  await article.goto(origin + '/posts/lorem-ipsum-inline-markup/?' + query);
+  const bar = article.locator('.search-highlight-banner');
+  assert.equal(await bar.locator('mark').textContent(), longTerm + ' · Inline');
+  for (const width of [320, 375, 1024, 1440]) {
+    await article.setViewportSize({ width, height: 760 });
+    const bounds = await bar.boundingBox();
+    assert.ok(Math.abs(bounds.x + bounds.width / 2 - width / 2) < 1);
+    assert.ok(bounds.x >= 0);
+    assert.ok(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    for (const button of await bar.getByRole('button').all()) {
+      const box = await button.boundingBox();
+      const icon = await button.locator('svg').boundingBox();
+      assert.ok(box.width >= 44 && box.height >= 44);
+      for (const [axis, size] of [
+        ['x', 'width'],
+        ['y', 'height'],
+      ]) {
+        const center = (rect) => rect[axis] + rect[size] / 2;
+        assert.ok(Math.abs(center(icon) - center(box)) < 1);
+      }
+    }
+  }
+  const count = bar.getByRole('status');
+  const initialCount = await count.innerText();
+  await bar.getByLabel('Next match').tap();
+  assert.notEqual(await count.innerText(), initialCount);
+  await bar.getByLabel('Previous match').tap();
+  assert.equal(await count.innerText(), initialCount);
+  await bar.getByLabel('Clear highlights').tap();
+  assert.equal(await article.locator('mark.search-highlight').count(), 0);
+  console.log('Search terms, centered controls and touch navigation passed');
   assert.deepEqual(errors, []);
   console.log('Native GET search passed');
 }

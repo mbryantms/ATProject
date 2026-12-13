@@ -20,6 +20,7 @@ from engine.models import (
     Post,
     PostCitation,
     PostSimilarity,
+    Series,
     Source,
     SourceType,
     Tag,
@@ -304,3 +305,54 @@ class ViewUsesPrecomputeTests(TestCase):
         similar = list(response.context["similar_posts"])
         self.assertIn(self.p2, similar)
         self.assertEqual(similar[0].similarity_score, 0.99)
+
+
+class ArticleEndingTests(TestCase):
+    def test_series_and_incoming_links_are_not_recommended_again(self):
+        author = User.objects.create_user(username="writer")
+        series = Series.objects.create(title="Field notes")
+        previous, article, following = [
+            _make_post(
+                author, f"part-{i}", series=series, series_order=i, show_toc=True
+            )
+            for i in (1, 2, 3)
+        ]
+        incoming = _make_post(author, "discussion")
+        related = _make_post(author, "another-study")
+        for source in (incoming, previous):
+            InternalLink.objects.create(source_post=source, target_post=article)
+        for target in (previous, following, incoming, related):
+            PostSimilarity.objects.update_or_create(
+                source_post=article, target_post=target, defaults={"score": 0.8}
+            )
+        response = self.client.get(article.get_absolute_url())
+        self.assertContains(response, "Continue in ")
+        self.assertContains(response, "Links to this article · 2")
+        self.assertEqual(response.context["similar_posts"], [related])
+        self.assertEqual(
+            [item["id"] for item in response.context["toc_supplements"]],
+            ["series", "backlinks-section", "similar-posts-section"],
+        )
+        self.assertContains(response, f'href="{previous.get_absolute_url()}"', count=2)
+        for target in (following, incoming, related):
+            self.assertContains(
+                response, f'href="{target.get_absolute_url()}"', count=1
+            )
+
+    def test_omit_empty_groups_and_missing_neighbors(self):
+        author = User.objects.create_user(username="writer")
+        series = Series.objects.create(title="One article")
+        article = _make_post(
+            author, "only", series=series, series_order=1, show_toc=True
+        )
+        response = self.client.get(article.get_absolute_url())
+        self.assertNotContains(response, 'class="article-ending"')
+        following = _make_post(author, "second", series=series, series_order=2)
+        PostSimilarity.objects.update_or_create(
+            source_post=article, target_post=following, defaults={"score": 1}
+        )
+        response = self.client.get(article.get_absolute_url())
+        self.assertContains(response, 'class="series-nav-next"')
+        self.assertNotContains(response, 'class="series-nav-prev"')
+        self.assertNotContains(response, 'class="article-connections"')
+        self.assertNotContains(response, "#similar-posts-section")

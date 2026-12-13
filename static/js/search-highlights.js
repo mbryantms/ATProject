@@ -8,11 +8,12 @@ function folded(text) {
 }
 export function highlightArticle() {
   const url = new URL(location.href);
-  const terms = url.searchParams
+  const labels = url.searchParams
     .getAll('highlight')
     .slice(0, 40)
-    .map((s) => folded(s.slice(0, 256)).trim())
+    .map((s) => s.slice(0, 256).trim())
     .filter(Boolean);
+  const terms = labels.map(folded).filter(Boolean);
   const root = document.querySelector('#markdownBody');
   if (!terms.length || !root) return;
   const matches = [];
@@ -24,7 +25,7 @@ export function highlightArticle() {
     const parent = node.parentElement;
     if (
       parent.closest(
-        'nav,button,svg,script,style,textarea,pre,code,mark,.references,.footnotes,.sidenote-column,.article-contents,.further-reading,[hidden],[aria-hidden=true]',
+        'nav,button,svg,script,style,textarea,pre,code,mark,.references,.footnotes,.sidenote-column,.article-contents,.article-ending,.further-reading,[hidden],[aria-hidden=true]',
       )
     )
       continue;
@@ -81,8 +82,18 @@ export function highlightArticle() {
   if (!matches.length) return;
   const bar = document.createElement('div');
   bar.className = 'search-highlight-banner';
-  bar.innerHTML =
-    '<span aria-live="polite"></span><button aria-label="Previous match">↑</button><button aria-label="Next match">↓</button><button aria-label="Clear highlights">×</button>';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Search matches');
+  bar.innerHTML = `
+    <mark dir="auto"></mark>
+    <span role="status" aria-atomic="true"></span>
+    <button type="button" aria-label="Previous match"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+    <button type="button" aria-label="Next match"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
+    <button type="button" aria-label="Clear highlights"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg></button>`;
+  const label = bar.querySelector('mark');
+  label.textContent = labels.join(' · ');
+  label.title = label.textContent;
+  const count = bar.querySelector('[role="status"]');
   document.body.append(bar);
   const [prev, next, clear] = bar.querySelectorAll('button');
   let anchor;
@@ -96,7 +107,7 @@ export function highlightArticle() {
     matches[active]?.forEach((mark) => mark.classList.remove('find-current'));
     active = (index + matches.length) % matches.length;
     matches[active].forEach((mark) => mark.classList.add('find-current'));
-    bar.firstElementChild.textContent = active + 1 + ' of ' + matches.length;
+    count.textContent = active + 1 + ' of ' + matches.length;
     if (scroll)
       matches[active][0].scrollIntoView({
         block: 'center',

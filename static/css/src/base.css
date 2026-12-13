@@ -1038,57 +1038,110 @@ header h1 em {
   padding: 0.3em 0;
 }
 
-/*  Series navigation block at the bottom of post detail pages.
- */
-
-.series-nav {
-  margin-top: 1em;
+/* The reader's next steps follow the evidence and notes. */
+.article-ending {
+  --ending-muted: color-mix(in srgb, currentColor 74%, var(--AT-body-background-color));
+  margin-block: 1.25em 2em;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
-
-.series-nav-links {
+.ending-divider {
   display: flex;
-  justify-content: space-between;
-  gap: 1.5em;
+  align-items: center;
+  gap: 0.8em;
+  color: var(--ending-muted);
+  margin-bottom: 1em;
 }
-
-.series-nav-prev,
-.series-nav-next {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: 50%;
+.ending-divider::before,
+.ending-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--AT-TOC-border-color);
 }
-
-.series-nav-next {
-  text-align: right;
+#markdownBody .article-ending h2 {
+  font: 600 1.24em/1.3 var(--AT-serif-font-stack);
+  text-align: start;
+  margin: 0;
 }
-.article-view #markdownBody .series-nav-links a {
-  padding: 0.42em 0.55em;
-  margin-inline: -0.55em;
-  background: none;
-  text-shadow: none;
-  text-decoration: none;
-}
-.article-view #markdownBody .series-nav-links a:is(:hover, :focus-visible, :active) {
-  color: var(--AT-body-text-color);
-  background-color: var(--AT-TOC-link-hover-background-color);
-}
-.article-view #markdownBody .series-nav-links a:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
-.series-nav-direction {
-  font-family: var(--AT-sans-serif-font-stack);
-  font-size: 0.85em;
-  color: var(--AT-body-text-secondary-color, #666);
+#markdownBody .article-ending h3,
+.article-ending .series-nav-direction {
+  display: block;
+  margin: 0;
+  color: var(--ending-muted);
+  font: 600 0.76em/1.4 var(--AT-sans-serif-font-stack);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
-
-.series-nav-post-title {
-  font-size: 1em;
+#markdownBody .article-ending a {
+  background: none;
+  text-shadow: none;
+  color: inherit;
+  text-decoration: none;
+  text-underline-offset: 0.17em;
+}
+#markdownBody .article-ending h2 a {
+  text-decoration: underline 1px var(--AT-TOC-border-color);
+}
+#markdownBody .article-ending h2 a:hover {
+  text-decoration: underline 2px;
+}
+.article-ending a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.article-ending :is(.series-nav-links, .connection-groups) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6em;
+  margin-top: 0.65em;
+}
+.article-ending .series-nav-links a {
+  padding: 0.42em 0.55em;
+  margin-inline: -0.55em;
+  line-height: 1.4;
+}
+#markdownBody .series-nav-links a:is(:hover, :focus-visible, :active) {
+  background-color: var(--AT-TOC-link-hover-background-color);
+}
+.article-ending #series + .article-connections {
+  margin-top: 0.9em;
+  border-top: 1px solid var(--AT-TOC-border-color);
+  padding-top: 1.2em;
+}
+.article-ending .connection-groups a {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  font-size: 0.94em;
+  line-height: 1.4;
+  min-height: max(44px, 2.4em);
+}
+.article-ending .connection-groups a > :first-child {
+  flex: 1;
+}
+.article-ending .connection-groups :is(time, [aria-hidden]) {
+  color: var(--ending-muted);
+}
+.article-ending time {
+  font: 0.84em var(--AT-sans-serif-font-stack);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.article-ending
+  .connection-groups
+  a:is(:hover, :focus-visible, :active)
+  > :first-child {
+  text-decoration: underline 1px;
+  text-underline-offset: 0.17em;
+}
+@media (min-width: 681px) {
+  .article-ending :is(.series-nav-links, .connection-groups):has(> :nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.6em;
+  }
+  .article-ending .series-nav-next {
+    text-align: end;
+  }
 }
 
 /*  Series metadata — standalone line below the metadata fields.
@@ -2423,42 +2476,6 @@ p.intro-graf::first-line {
  */
 span.smallcaps {
   font-variant-caps: small-caps;
-}
-
-/*********************/
-/* SECTION DIVIDER (arabesque) */
-/*******************************/
-
-.section-divider-arabesque {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  margin: 2.5em 0;
-  opacity: 0.6;
-  width: 100%;
-}
-
-.section-divider-arabesque svg {
-  fill: currentColor;
-  color: var(--AT-body-text-color, #999);
-}
-
-.section-divider-arabesque .section-divider-left,
-.section-divider-arabesque .section-divider-right {
-  flex: 1 1 0;
-  height: auto;
-  min-width: 0;
-}
-
-.section-divider-arabesque .section-divider-right {
-  transform: scaleX(-1);
-}
-
-.section-divider-arabesque .section-divider-center {
-  flex: 0 0 auto;
-  width: 120px;
-  height: auto;
 }
 
 /* SECTION SEPARATOR */
