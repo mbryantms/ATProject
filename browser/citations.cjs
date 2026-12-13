@@ -291,6 +291,32 @@ async function run() {
         await link.click();
         assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
       }
+      if (process.argv[2]) {
+        // A clipped main element can mask a footer wider than the viewport.
+        await p.evaluate(() =>
+          window.scrollTo(0, document.documentElement.scrollHeight),
+        );
+        await p.evaluate(
+          () =>
+            new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            ),
+        );
+        const clipped = await p.locator('.footer-nav a').evaluateAll((links) => {
+          if (!links.length) return ['missing footer'];
+          return links
+            .filter((link) => {
+              const box = link.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2,
+              );
+              return box.left < 0 || box.right > innerWidth + 1 || !link.contains(hit);
+            })
+            .map((link) => link.textContent);
+        });
+        assert.deepEqual(clipped, [], 'Footer links clipped or covered at ' + width);
+      }
       assert.deepEqual(errors, []);
       console.log(width, 'passed 6 theme combinations, Escape, keyboard and anchor');
       await p.close();
