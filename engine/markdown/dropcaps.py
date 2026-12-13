@@ -21,8 +21,8 @@ postprocessor only hoists the opening letter into an inert
 ``span.dropcap-letter``; the CSS custom properties set by the wrapper or
 paragraph class are what make it a dropcap.
 
-Every style here ships under a licence that permits web embedding; the
-licence text lives next to the font in ``static/font/dropcap/<key>/``.
+Every style here ships under a license that permits web embedding; the
+license text lives next to the font in ``static/font/dropcap/<key>/``.
 """
 
 from __future__ import annotations

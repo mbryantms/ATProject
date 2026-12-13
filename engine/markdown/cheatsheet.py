@@ -485,7 +485,7 @@ def reference_html():
     """
     parts = [
         '<div class="mc-body" data-md-reference>',
-        '<p class="mc-lead">Pandoc-flavoured Markdown with project extensions. '
+        '<p class="mc-lead">Pandoc-flavored Markdown with project extensions. '
         "Open a section to browse, or use the search-and-insert helper above.</p>",
     ]
     for section in CHEATSHEET_SECTIONS:
