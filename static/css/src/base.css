@@ -78,6 +78,13 @@ html,
   font-size: var(--reader-root);
 }
 
+/* Keep mobile browsers from enlarging individual blocks after rotation.
+   Preserve browser zoom, the user's default size and the Aa controls. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /*  Smooth scrolling for anchor links.
     Only apply when user hasn't indicated a preference for reduced motion.
  */
@@ -5306,7 +5313,8 @@ a[data-link-icon-color]:hover {
 
 /* Article controls and long-form measure. Keep figures on the full grid. */
 .article-view #markdownBody {
-  --measure: 64ch;
+  /* The same line width for both typefaces, independent of digit widths. */
+  --measure: 32em;
 }
 .reader-wide .article-view #markdownBody {
   --measure: 100%;
@@ -5324,13 +5332,25 @@ a[data-link-icon-color]:hover {
   padding: 0 !important;
   margin: 0 !important;
 }
-.article-view #markdownBody > :is(p, ul, ol),
-.article-view #markdownBody section.level1 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level2 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level3 > :is(p, ul, ol, .heading),
-.article-view #markdownBody section.level4 > :is(p, ul, ol, .heading) {
+/* Keep ordinary prose in one column, including alternative faces and quotes. */
+.article-view
+  :is(#markdownBody, #markdownBody section.block)
+  > :is(p, ul, ol, blockquote, .sans-serif):not(.width-full, .float),
+.article-view #markdownBody section.block > .heading {
   max-width: var(--measure);
   margin-inline: auto;
+}
+.article-view #markdownBody blockquote {
+  box-sizing: border-box;
+}
+/* Scale quoted text once, even when quotes are nested. */
+.article-view #markdownBody blockquote > blockquote {
+  font-size: inherit;
+}
+@media (max-width: 649px) {
+  .article-view #markdownBody blockquote blockquote {
+    --blockquote-horizontal-padding: 0.4em;
+  }
 }
 .article-view h1,
 .article-view h2 {
@@ -5427,6 +5447,11 @@ a[data-link-icon-color]:hover {
 }
 .article-view #page-metadata {
   text-align: center;
+}
+.article-view #page-metadata .page-description {
+  max-width: 32em;
+  margin-inline: auto;
+  text-wrap: balance;
 }
 .article-view .heading .copy-section-link-button:focus-visible {
   opacity: 1;
