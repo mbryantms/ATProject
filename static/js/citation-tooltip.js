@@ -169,11 +169,14 @@ document.addEventListener('DOMContentLoaded', function () {
       const entry = document.getElementById('ref-' + key);
       if (!entry) continue;
       const back = document.createElement('a');
-      back.className = 'return-citation';
+      back.className = 'return-citation decorate-not';
       back.href = '#' + citation.id;
-      back.textContent = '↩ ' + occurrence;
+      back.textContent = '↩' + occurrence;
       back.setAttribute('aria-label', 'Return to citation ' + occurrence);
-      entry.append(' ', back);
+      // Keep return links next to the reference even when Copy is hidden.
+      const copy = entry.querySelector('.copy-citation-button');
+      if (copy) copy.before(back, ' ');
+      else entry.append(' ', back);
     }
     if (!document.getElementById(citation.hash.slice(1))) continue;
     citation.setAttribute('aria-controls', getTooltip().id);

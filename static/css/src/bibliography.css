@@ -389,11 +389,20 @@ a.citation:focus-visible {
 .markdownBody a.citation:is(:link, :visited) {
   color: var(--AT-citation-color);
 }
-.return-citation {
+.markdownBody a.return-citation {
   /* Keep the entry's hanging indent out of each independent link box. */
   text-indent: 0;
   display: inline-block;
   white-space: nowrap;
-  font-size: 0.9em;
-  padding-inline: 0.25em;
+  font: 0.98em/1.45 var(--AT-monospaced-font-stack);
+  font-variant-emoji: text;
+  padding-inline: 0.12em;
+  color: var(--AT-citation-color);
+  text-decoration: none;
+}
+.markdownBody a.return-citation:is(:hover, :focus-visible) {
+  color: var(--AT-citation-hover-color);
+  text-decoration: underline;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.17em;
 }

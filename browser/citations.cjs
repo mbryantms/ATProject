@@ -130,6 +130,25 @@ async function run() {
         else await copy.focus();
         const returns = entry.locator('.return-citation');
         assert.equal(await returns.count(), 1);
+        assert.equal(
+          await entry.locator('.return-citation + .copy-citation-button').count(),
+          1,
+        );
+        assert.equal(
+          await returns.evaluate((el) => getComputedStyle(el).backgroundImage),
+          'none',
+        );
+        assert.equal(
+          await returns.evaluate((el) => getComputedStyle(el).textDecorationLine),
+          'none',
+        );
+        if (!touch) {
+          await returns.hover();
+          assert.equal(
+            await returns.evaluate((el) => getComputedStyle(el).textDecorationLine),
+            'underline',
+          );
+        }
         // The entry has a hanging indent. Check the text rectangle, since
         // the anchor itself can be outside the button while its glyphs overlap.
         assert.ok(
