@@ -23,8 +23,8 @@ def get_pandoc_config():
             "--from=markdown-pandoc_title_block+autolink_bare_uris+strikeout+superscript+subscript+task_lists+smart+pipe_tables+grid_tables+definition_lists+footnotes+abbreviations+fenced_code_blocks+fenced_code_attributes+raw_html+header_attributes+implicit_header_references+fenced_code_attributes+fancy_lists+tex_math_dollars+smart+hard_line_breaks",
             # Code highlighting
             "--syntax-highlighting=pygments",
-            # Math rendering with MathJax
-            "--math-method=mathjax",
+            # The bundled Pandoc 3.9 only supports the older MathJax spelling.
+            "--mathjax",
             # TOC generation (can be enabled if needed)
             # "--toc",
             # "--toc-depth=6",

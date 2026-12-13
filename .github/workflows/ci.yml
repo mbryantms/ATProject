@@ -195,7 +195,16 @@ jobs:
 
       - name: Check rendering runtimes as the application user
         run: |
-          docker run --rm architextual:smoke sh -ec 'python -c "import pypandoc; print(pypandoc.get_pandoc_version())" && cd engine/bibliography && node -e "require(\"citeproc\")"'
+          docker run --rm -i architextual:smoke python - <<'PY'
+          import pypandoc
+          from engine.markdown.config import get_pandoc_config
+
+          html = pypandoc.convert_text(
+              "## Sample\n\n$x$", to="html5", format="markdown", **get_pandoc_config()
+          )
+          assert 'data-slug="sample"' in html and 'class="math inline"' in html, html
+          PY
+          docker run --rm -w /app/engine/bibliography architextual:smoke node -e 'require("citeproc")'
 
 # Deployment is handled by Railway's native GitHub integration, gated on these
 # checks via Railway's "Wait for CI" setting (see DEPLOYMENT.md → CI/CD). There
