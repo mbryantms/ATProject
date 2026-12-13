@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Publication history · {{ post.title }}{% endblock %}
+{% block page_title %}Publication history{% endblock %}
+{% block content %}
+<div class="markdownBody" id="markdownBody">
+  <a href="{{ post.get_absolute_url }}">{{ post.title }}</a>
+  {% if post.correction %}<aside><strong>Correction</strong> {{ post.correction|linebreaksbr }}</aside>{% endif %}
+  <p class="first-graf">The version number tracks changes to the article text. Sources and illustrations can change within a version. Earlier edits may predate this record.</p>
+  <ol>{% for date,version,changes in history %}
+    <li><time datetime="{{ date|date:'c' }}">{{ date|date:"j F Y, H:i T" }}</time> · Version {{ version }} · {{ changes|join:", " }}</li>
+    {% empty %}<li>No editions recorded yet.</li>{% endfor %}</ol>
+</div>
+{% endblock %}

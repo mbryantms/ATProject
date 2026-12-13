@@ -1,20 +1,19 @@
 /**
  * Citation tooltip and scroll-to-reference behavior.
  *
- * - Hover over an inline citation: shows a tooltip with the full formatted reference.
- * - Click an inline citation: smooth-scrolls to the bibliography entry and highlights it.
- * - Mobile: tap shows tooltip, tap elsewhere dismisses.
+ * Hover or focus to preview. Touch taps toggle the preview. The original
+ * anchor still works with a mouse, Enter, modified clicks and no JavaScript.
  *
  * Uses @floating-ui/dom for positioning (same library as the existing tooltip system).
  */
 
 import './reduced-motion-scroll.js';
 import {
+  autoUpdate,
   computePosition,
   flip,
   offset,
   shift,
-  limitShift,
   size,
 } from '@floating-ui/dom';
 
@@ -24,78 +23,124 @@ document.addEventListener('DOMContentLoaded', function () {
   let activeCleanup = null;
   let showTimeout = null;
   let hideTimeout = null;
-  const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  let active = null;
+  let pinned = false;
+  let restoringFocus = false;
 
   function getTooltip() {
     if (!tooltip) {
       tooltip = document.createElement('div');
       tooltip.className = 'citation-tooltip';
-      tooltip.setAttribute('role', 'tooltip');
+      tooltip.id = 'citation-popover';
+      tooltip.setAttribute('role', 'region');
+      tooltip.setAttribute('aria-label', 'Citation preview');
+      tooltip.addEventListener('pointerenter', cancelHide);
+      tooltip.addEventListener('pointerleave', scheduleHide);
+      tooltip.addEventListener('focusout', scheduleHide);
+      tooltip.addEventListener('click', (event) => {
+        const link = event.target.closest('.citation-bibliography');
+        if (!link) return;
+        highlightEntry(link.hash.slice(1));
+        hideTooltip();
+      });
       document.body.appendChild(tooltip);
     }
     return tooltip;
   }
 
-  function showTooltipFor(citation) {
-    // Get all bibliography entries for this citation's keys
-    const keys = (citation.dataset.citationKeys || '').split(' ');
-    let content = '';
+  function cancelHide() {
+    clearTimeout(hideTimeout);
+  }
 
-    // Try to get content from the bibliography entries on the page
-    for (const key of keys) {
-      const entry = document.getElementById('ref-' + key);
-      if (entry) {
-        const refText = entry.querySelector('.reference-text');
-        if (refText) {
-          if (content) content += '';
-          content += refText.innerHTML;
-        }
-      }
-    }
+  function scheduleHide() {
+    clearTimeout(showTimeout);
+    cancelHide();
+    hideTimeout = setTimeout(() => {
+      if (
+        !pinned &&
+        !tooltip?.matches(':hover, :focus-within') &&
+        !active?.matches(':hover, :focus-visible')
+      )
+        hideTooltip();
+    }, 220);
+  }
 
-    // Fallback: use the data-citation attribute (plain text)
-    if (!content) {
-      content = citation.dataset.citation || '';
-    }
-
-    if (!content) return;
-
+  function showTooltipFor(citation, pin = false) {
+    hideTooltip();
     const tip = getTooltip();
-    tip.innerHTML = content;
+    tip.replaceChildren();
+    tip.scrollTop = 0;
+    const entries = citation.dataset.citationKeys
+      .trim()
+      .split(/\s+/)
+      .map((key) => document.getElementById('ref-' + key))
+      .filter(Boolean);
+    for (const [index, entry] of entries.entries()) {
+      const ref = entry.querySelector('.reference-text');
+      const row = document.createElement('div');
+      row.className = 'csl-entry';
+      if (ref) {
+        const cloned = ref.cloneNode(true);
+        cloned.removeAttribute('id');
+        cloned.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+        row.append(cloned);
+      } else {
+        row.textContent = citation.textContent;
+      }
+      const link = document.createElement('a');
+      link.className = 'citation-bibliography';
+      link.href = '#' + entry.id;
+      link.textContent =
+        entries.length > 1
+          ? 'View reference ' + (index + 1) + ' in bibliography'
+          : 'View in bibliography';
+      row.append(link);
+      tip.append(row);
+    }
+    if (!entries.length) return;
+    pinned = pin;
+    active = citation;
+    citation.setAttribute('aria-expanded', 'true');
     tip.setAttribute('data-show', '');
-
-    // Position using Floating UI
-    computePosition(citation, tip, {
-      placement: 'top',
-      middleware: [
-        offset(8),
-        flip({ fallbackPlacements: ['bottom', 'right', 'left'] }),
-        shift({ padding: 8, limiter: limitShift({ offset: 4 }) }),
-        size({
-          apply({ availableWidth, elements }) {
-            Object.assign(elements.floating.style, {
-              maxWidth: Math.min(availableWidth - 16, 360) + 'px',
-            });
-          },
-        }),
-      ],
-    }).then(({ x, y }) => {
-      Object.assign(tip.style, {
-        left: x + 'px',
-        top: y + 'px',
+    tip.style.visibility = 'hidden';
+    let version = 0;
+    activeCleanup = autoUpdate(citation, tip, async () => {
+      const current = ++version;
+      const { x, y } = await computePosition(citation, tip, {
+        strategy: 'fixed',
+        placement: 'top',
+        middleware: [
+          offset(8),
+          flip({ padding: 10 }),
+          shift({ padding: 10 }),
+          size({
+            padding: 10,
+            apply({ availableWidth, availableHeight }) {
+              if (active !== citation || current !== version) return;
+              tip.style.maxWidth = Math.min(availableWidth, 400) + 'px';
+              tip.style.maxHeight = Math.max(0, availableHeight) + 'px';
+            },
+          }),
+        ],
       });
+      if (active === citation && current === version)
+        Object.assign(tip.style, {
+          left: x + 'px',
+          top: y + 'px',
+          visibility: 'visible',
+        });
     });
   }
 
   function hideTooltip() {
+    cancelHide();
     clearTimeout(showTimeout);
-    if (tooltip) {
-      tooltip.removeAttribute('data-show');
-    }
-    if (activeCleanup) {
-      activeCleanup();
-      activeCleanup = null;
-    }
+    activeCleanup?.();
+    activeCleanup = null;
+    active?.setAttribute('aria-expanded', 'false');
+    active = null;
+    pinned = false;
+    tooltip?.removeAttribute('data-show');
   }
 
   // Highlight a bibliography entry when scrolled to
@@ -116,107 +161,109 @@ document.addEventListener('DOMContentLoaded', function () {
     }, 2000);
   }
 
-  // Set up event listeners on all citations
-  function initCitations() {
-    const citations = document.querySelectorAll('a.citation[data-citation-keys]');
-
-    citations.forEach((citation) => {
-      if (citation.dataset.citationInit) return;
-      citation.dataset.citationInit = 'true';
-
-      if (isTouchDevice) {
-        // Mobile: tap to show/hide tooltip
-        citation.addEventListener('click', function (e) {
-          e.preventDefault();
-
-          if (
-            tooltip &&
-            tooltip.hasAttribute('data-show') &&
-            tooltip._activeCitation === citation
-          ) {
-            hideTooltip();
-            tooltip._activeCitation = null;
-          } else {
-            hideTooltip();
-            showTooltipFor(citation);
-            if (tooltip) tooltip._activeCitation = citation;
-          }
-        });
-      } else {
-        // Desktop: hover to show tooltip
-        citation.addEventListener('mouseenter', function () {
-          clearTimeout(hideTimeout);
-          showTimeout = setTimeout(() => showTooltipFor(citation), 120);
-        });
-
-        citation.addEventListener('mouseleave', function () {
-          clearTimeout(showTimeout);
-          hideTimeout = setTimeout(hideTooltip, 150);
-        });
-
-        // Click scrolls to reference
-        citation.addEventListener('click', function (e) {
-          e.preventDefault();
-          hideTooltip();
-          const href = citation.getAttribute('href');
-          if (href && href.startsWith('#ref-')) {
-            const target = document.getElementById(href.substring(1));
-            if (target) {
-              target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              highlightEntry(href.substring(1));
-            }
-          }
-        });
+  let occurrence = 0;
+  for (const citation of document.querySelectorAll('a.citation[data-citation-keys]')) {
+    occurrence++;
+    if (!citation.id) citation.id = 'cite-occurrence-' + occurrence;
+    for (const key of citation.dataset.citationKeys.split(/\s+/)) {
+      const entry = document.getElementById('ref-' + key);
+      if (!entry) continue;
+      const back = document.createElement('a');
+      back.className = 'return-citation';
+      back.href = '#' + citation.id;
+      back.textContent = '↩ ' + occurrence;
+      back.setAttribute('aria-label', 'Return to citation ' + occurrence);
+      entry.append(' ', back);
+    }
+    if (!document.getElementById(citation.hash.slice(1))) continue;
+    citation.setAttribute('aria-controls', getTooltip().id);
+    citation.setAttribute('aria-expanded', 'false');
+    let touch = false;
+    // Older WebKit delivers a MouseEvent for a tap. Remember the pointer
+    // that began the click on hybrid devices, without relying on screen width.
+    citation.addEventListener('pointerdown', (event) => {
+      touch = event.pointerType === 'touch' || event.pointerType === 'pen';
+    });
+    citation.addEventListener('pointercancel', () => {
+      touch = false;
+    });
+    citation.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse' || pinned || active === citation) return;
+      cancelHide();
+      clearTimeout(showTimeout);
+      showTimeout = setTimeout(() => showTooltipFor(citation), 120);
+    });
+    citation.addEventListener('pointerleave', scheduleHide);
+    citation.addEventListener('focus', () => {
+      if (!restoringFocus && citation.matches(':focus-visible') && active !== citation)
+        showTooltipFor(citation);
+    });
+    citation.addEventListener('blur', scheduleHide);
+    citation.addEventListener('click', (event) => {
+      const tap =
+        event.pointerType === 'touch' ||
+        event.pointerType === 'pen' ||
+        (!event.pointerType && event.detail > 0 && touch);
+      touch = false;
+      if (
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        event.button !== 0
+      )
+        return;
+      if (tap) {
+        event.preventDefault();
+        if (active === citation && pinned) hideTooltip();
+        else showTooltipFor(citation, true);
+        return;
       }
+      hideTooltip();
+      highlightEntry(citation.hash.slice(1));
     });
   }
 
-  // Dismiss tooltip on outside tap (mobile)
-  if (isTouchDevice) {
-    document.addEventListener('click', function (e) {
-      if (tooltip && tooltip.hasAttribute('data-show')) {
-        if (!tooltip.contains(e.target) && !e.target.closest('a.citation')) {
-          hideTooltip();
-          tooltip._activeCitation = null;
-        }
-      }
-    });
-
-    // Dismiss on scroll (mobile)
-    document.addEventListener(
-      'scroll',
-      function () {
-        if (tooltip && tooltip.hasAttribute('data-show')) {
-          hideTooltip();
-          tooltip._activeCitation = null;
-        }
-      },
-      { passive: true },
-    );
+  // The shared preview lives at the end of the document. Keep its links in
+  // the citation's tab sequence, then resume the article at the next link.
+  function closeAndRestore() {
+    const citation = active;
+    hideTooltip();
+    restoringFocus = true;
+    citation.focus({ preventScroll: true });
+    restoringFocus = false;
   }
 
-  // Keep tooltip visible when hovering over it (desktop)
-  document.addEventListener(
-    'mouseenter',
-    function (e) {
-      if (e.target === tooltip || (tooltip && tooltip.contains(e.target))) {
-        clearTimeout(hideTimeout);
-      }
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'mouseleave',
-    function (e) {
-      if (e.target === tooltip || (tooltip && tooltip.contains(e.target))) {
-        hideTimeout = setTimeout(hideTooltip, 150);
-      }
-    },
-    true,
-  );
-
-  initCitations();
+  document.addEventListener('keydown', (event) => {
+    if (!active) return;
+    const inPreview = tooltip.contains(document.activeElement);
+    if (event.key === 'Escape') {
+      if (inPreview) closeAndRestore();
+      else hideTooltip();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const links = tooltip.querySelectorAll('a[href]');
+    if (!event.shiftKey && active === document.activeElement && links.length) {
+      event.preventDefault();
+      links[0].focus();
+    } else if (inPreview && event.shiftKey && document.activeElement === links[0]) {
+      event.preventDefault();
+      closeAndRestore();
+    } else if (
+      inPreview &&
+      !event.shiftKey &&
+      document.activeElement === links[links.length - 1]
+    ) {
+      closeAndRestore();
+    }
+  });
+  function dismissOutside(event) {
+    if (active && !tooltip.contains(event.target) && !active.contains(event.target))
+      hideTooltip();
+  }
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
 });
 
 // --- Copy-reference buttons (bibliography + further reading) ---

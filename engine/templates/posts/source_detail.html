@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ source.title }} — Library{% endblock %}
+{% block page_title %}{{ source.title }}{% endblock %}
+{% block content %}
+<div class="markdownBody" id="markdownBody">
+  <a href="{% url 'library' %}">Library</a>
+  <p class="first-graf">{{ source.first_author }}{% if source.year %} ({{ source.year }}){% endif %} {{ source.container_title }} {{ source.publisher }} {{ source.edition }}</p>
+  {% if source.doi %}<a href="https://doi.org/{{ source.doi|urlencode }}">DOI {{ source.doi }}</a>{% endif %}
+  {% if source.url %}<a href="{{ source.url }}">Original</a>{% endif %}
+  {% if source.url_archive %}<a href="{{ source.url_archive }}">Archived copy</a>{% endif %}
+  {% for file in files %}<a href="{{ file.get_absolute_url }}">{{ file.label|default:file.kind }}</a> {% endfor %}
+  <h2>Cited in</h2>
+  <ul>{% for c in citations %}<li><a href="{{ c.post.get_absolute_url }}#ref-{{ source.citation_key }}">{{ c.post.title }}</a>{% if c.annotation %} — {{ c.annotation }}{% endif %}</li>{% endfor %}</ul>
+</div>
+{% endblock %}

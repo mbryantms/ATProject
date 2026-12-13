@@ -1,4 +1,4 @@
-{% load gauge_tags tooltip_tags %}
+{% load tooltip_tags %}
 {% block page-metadata %}
   <div class="markdownBody" id="page-metadata">
     {# Tags #}
@@ -16,27 +16,27 @@
       </div>
     {% endif %}
     {# Description #}
-    {% if post.description %}
+    {% if post.subtitle or post.description %}
       <div class="page-description">
-        <p>{{ post.description }}</p>
+        <p>{{ post.subtitle|default:post.description }}</p>
       </div>
     {% endif %}
     {# Metadata fields #}
     <div class="page-metadata-fields">
       {# Author: if published #}
-      {% if post.author %}<span class="page-author">by: {{ post.author.get_full_name|default:post.author.username }}</span>{% endif %}
+      {% if post.author %}<span class="page-author">{{ byline|join:", " }}</span>{% endif %}
       {# Date range: published to updated #}
       {% if post.published_at %}
         <span class="page-date-range">
           {% tooltip position="top" theme="dark" %}
-          <time datetime="{{ post.published_at|date:'c' }}">{{ post.published_at|date:"Y-m-d" }}</time>
+          <time datetime="{{ post.published_at|date:'c' }}">{{ post.published_at|date:"j M Y" }}</time>
           {% tooltip_content %}
           The date this post was published.
         {% endtooltip %}
-        {% if post.updated_at and post.updated_at != post.published_at %}
+        {% if show_updated %}
           –
           {% tooltip position="top" theme="dark" %}
-          <time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"Y-m-d" }}</time>
+          <time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"j M Y" }}</time>
           {% tooltip_content %}
           The date this post was last updated.
         {% endtooltip %}
@@ -46,11 +46,29 @@
   {# Status #}
   <span class="page-status">
     {% tooltip position="top" theme="dark" %}
-    <span class="completion-status"><em>{{ post.completion_status_label|lower }}</em></span>
+    <span class="completion-status{% if post.completion_status == 'finished' %} is-complete{% endif %}"><em>{{ post.completion_status_label|lower }}</em></span>
     {% tooltip_content %}
     {{ post.completion_status_label|lower }}{% if post.word_count %} · {{ post.word_count|floatformat:0 }} words{% endif %}{% if post.reading_time_minutes %} · {{ post.reading_time_minutes }} min read{% endif %}
   {% endtooltip %}
 </span>
+<span class="reading-time" aria-label="{{ post.reading_time_minutes }} minute read">{{ post.reading_time_minutes }} min<span class="read-label"> read</span></span>
+{% if citations_count > 0 %}
+  <span class="page-bibliography">
+    {% tooltip position="top" theme="dark" %}
+    <a class="bibliography link-self has-icon has-content has-indicator-hook"
+       href="{{ post.get_absolute_url }}#references"
+       data-link-icon="bibliography"
+       data-link-icon-type="svg"
+       style="--link-icon-url: url(/static/img/icon/bibliography.svg)"
+       data-attribute-title="Bibliography/references cited in this page."><span class="indicator-hook"></span>{{ citations_count }} source{{ citations_count|pluralize }}<span class="link-icon-hook dark-mode-invert"></span></a>
+    {% tooltip_content %}
+    This post cites {{ citations_count }} source{{ citations_count|pluralize }}.
+  {% endtooltip %}
+</span>
+{% endif %}
+</div>
+{% if post.categories.exists or not toc_nodes and backlinks_count or not toc_nodes and similar_posts_count %}
+<div class="article-context">
 {# Categories #}
 {% if post.categories.exists %}
 <span class="page-categories">
@@ -61,39 +79,7 @@
 {% endtooltip %}
 </span>
 {% endif %}
-{# Certainty with gauge #}
-<span class="page-confidence">
-  {% tooltip position="top" theme="dark" %}
-  <a href="#">certainty:</a>
-  {% gauge post.certainty %}
-  {% tooltip_content %}
-  This post's certainty was rated <strong>{{ post.certainty }}</strong> out of 10.
-{% endtooltip %}
-</span>
-{# Importance with gauge #}
-<span class="page-importance">
-  {% tooltip position="top" theme="dark" %}
-  <a href="#">importance:</a>
-  {% gauge post.importance %}
-  {% tooltip_content %}
-  This post's importance was rated <strong>{{ post.importance }}</strong> out of 10.
-{% endtooltip %}
-</span>
-{% if citations_count > 0 %}
-  <span class="page-bibliography">
-    {% tooltip position="top" theme="dark" %}
-    <a class="bibliography link-self has-icon has-content has-indicator-hook"
-       href="{{ post.get_absolute_url }}#references"
-       data-link-icon="bibliography"
-       data-link-icon-type="svg"
-       style="--link-icon-url: url(/static/img/icon/bibliography.svg)"
-       data-attribute-title="Bibliography/references cited in this page."><span class="indicator-hook"></span>bibliography<span class="link-icon-hook dark-mode-invert"></span></a>
-    {% tooltip_content %}
-    This post cites {{ citations_count }} source{{ citations_count|pluralize }}.
-  {% endtooltip %}
-</span>
-{% endif %}
-{% if backlinks_count > 0 %}
+{% if backlinks_count > 0 and not toc_nodes %}
   <span class="page-backlinks">
     {% tooltip position="top" theme="dark" %}
     <a class="backlinks link-self has-icon has-content has-indicator-hook"
@@ -107,7 +93,7 @@
   {% endtooltip %}
 </span>
 {% endif %}
-{% if similar_posts_count > 0 %}
+{% if similar_posts_count > 0 and not toc_nodes %}
   <span class="page-similars">
     {% tooltip position="top" theme="dark" %}
     <a class="similars link-self has-icon has-content has-indicator-hook"
@@ -124,6 +110,25 @@
 </span>
 {% endif %}
 </div>
+{% endif %}
+<div class="reading-options" role="group" aria-label="Reading options" hidden>
+  <button type="button" name="reader-large" aria-label="Larger text" title="Larger text">A+</button>
+  <button type="button" name="reader-left" aria-label="Align left" title="Align left">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 10h12M3 15h18M3 20h10"/></svg>
+  </button>
+  <button type="button" name="reader-wide" aria-label="Wider text" title="Wider text">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4v16M22 4v16M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3"/></svg>
+  </button>
+  <button type="button" name="reader-simple" aria-label="Plain initials" title="Plain initials">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15 4-10 4 10M5 11h4m5-5h7m-7 5h7m-7 4h7M3 20h18"/></svg>
+  </button>
+  <button type="button" data-save title="Remember my section on this device" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg><span>Save</span>
+  </button>
+  <a data-resume hidden>Resume</a>
+  <a href="#cite-article" title="Cite this article">Cite</a>
+</div>
+{% if post.correction %}<aside class="correction"><strong>Correction</strong> {{ post.correction|linebreaksbr }}</aside>{% endif %}
 {# Series #}
 {% if post.series %}
   <div class="page-series">
@@ -134,6 +139,7 @@
 {# Staff-only indicators #}
 {% if user.is_staff %}
   <div class="page-staff-bar">
+    {% if post.render_pending %}<span class="staff-indicator">Render pending</span>{% endif %}
     {% if post.visibility != 'public' %}<span class="staff-indicator">[{{ post.get_visibility_display }}]</span>{% endif %}
     {% if post.status != 'published' %}<span class="staff-indicator">[{{ post.get_status_display }}]</span>{% endif %}
     {% if site_settings.show_edit_buttons %}<span class="page-edit"><a href="{% url 'admin:engine_post_change' post.pk %}">Edit</a></span>{% endif %}

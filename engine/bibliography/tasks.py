@@ -93,6 +93,8 @@ def archive_source_url(self, source_id: int):
     if not source.url:
         return {"success": False, "error": "Source has no URL"}
 
+    if not source.may_archive:
+        return {"success": False, "error": "Public approval required"}
     submitted = submit_to_wayback(source.url)
 
     # Best-effort: record an existing snapshot URL so the bibliography can
@@ -103,7 +105,12 @@ def archive_source_url(self, source_id: int):
     if not source.url_archive:
         archive_url = check_wayback_machine(source.url) or ""
         if archive_url:
-            Source.objects.filter(pk=source_id).update(url_archive=archive_url)
+            from engine.render_queue import refresh_source
+
+            if Source.objects.filter(
+                pk=source_id, url=source.url, archive_consent=True
+            ).update(url_archive=archive_url):
+                refresh_source(source_id)
 
     logger.info(
         "Wayback archival for source %s: submitted=%s snapshot=%s",
@@ -134,7 +141,10 @@ def extract_source_file_text(self, source_file_id: int):
         return {"success": False, "error": f"SourceFile {source_file_id} not found"}
 
     text = extract_text(source_file.file, source_file.extension)
-    SourceFile.objects.filter(pk=source_file_id).update(extracted_text=text)
+    if not SourceFile.objects.filter(
+        pk=source_file_id, sha256=source_file.sha256
+    ).update(extracted_text=text):
+        return {"success": False, "error": "File replaced during extraction"}
     Source.all_objects.filter(pk=source_file.source_id).update(
         search_vector=source_search_vector()
     )
@@ -207,16 +217,21 @@ def check_source_urls_for_ids(self, source_ids):
         status = result["status"]
         archive_url = source.url_archive
         if status == "broken":
-            archive_url = check_wayback_machine(source.url) or archive_url
+            if source.may_archive:
+                archive_url = check_wayback_machine(source.url) or archive_url
             if archive_url and archive_url != source.url_archive:
                 status = "archived"
             broken += 1
-        Source.objects.filter(pk=source.pk).update(
+        Source.objects.filter(pk=source.pk, url=source.url).update(
             url_status=status,
             url_last_checked=timezone.now(),
             url_check_count=source.url_check_count + 1,
             url_archive=archive_url,
         )
+        if status != source.url_status or archive_url != source.url_archive:
+            from engine.render_queue import refresh_source
+
+            refresh_source(source.pk)
         checked += 1
     logger.info("URL check (ids) complete: checked=%s broken=%s", checked, broken)
     return {"success": True, "checked": checked, "broken": broken}

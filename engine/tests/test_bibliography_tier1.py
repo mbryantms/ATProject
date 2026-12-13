@@ -95,13 +95,13 @@ class ArchivedFileHashTests(TestCase):
 @override_settings(WAYBACK_AUTO_SUBMIT=True)
 class WaybackSignalTests(TestCase):
     @patch("engine.bibliography.tasks.archive_source_url")
-    def test_create_with_url_enqueues_archival(self, mock_task):
+    def test_unapproved_url_is_never_archived(self, mock_task):
         Source.objects.create(
             citation_key="way2024a",
             title="Web source",
             url="https://example.com/article",
         )
-        mock_task.delay.assert_called_once()
+        mock_task.delay.assert_not_called()
 
     @patch("engine.bibliography.tasks.archive_source_url")
     def test_create_without_url_does_not_enqueue(self, mock_task):
@@ -121,7 +121,7 @@ class WaybackSignalTests(TestCase):
         mock_task.delay.assert_not_called()
 
     @patch("engine.bibliography.tasks.archive_source_url")
-    def test_url_change_enqueues_archival(self, mock_task):
+    def test_changed_url_requires_new_consent(self, mock_task):
         source = Source.objects.create(
             citation_key="way2024d",
             title="Web source",
@@ -130,9 +130,10 @@ class WaybackSignalTests(TestCase):
         mock_task.reset_mock()
         source.url = "https://example.com/moved"
         source.save()
-        mock_task.delay.assert_called_once()
+        mock_task.delay.assert_not_called()
 
 
+@override_settings(WAYBACK_AUTO_SUBMIT=True)
 class WaybackTaskTests(TestCase):
     @patch("engine.bibliography.link_checker.check_wayback_machine")
     @patch("engine.bibliography.link_checker.submit_to_wayback")
@@ -146,6 +147,21 @@ class WaybackTaskTests(TestCase):
             title="Web source",
             url="https://example.com/article",
         )
+        post = Post.objects.create(
+            author=User.objects.create(username="archiver"),
+            title="Approved",
+            status="published",
+            content_markdown="[@waytask2024]",
+        )
+        PostCitation.objects.create(source=source, post=post)
+        self.assertFalse(source.may_archive)
+        with (
+            patch("engine.bibliography.tasks.archive_source_url") as queued,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            source.archive_consent = True
+            source.save()
+        queued.delay.assert_called_once_with(source.pk)
         result = archive_source_url.apply(args=[source.pk]).get()
         self.assertTrue(result["success"])
         mock_submit.assert_called_once_with("https://example.com/article")

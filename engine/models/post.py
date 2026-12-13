@@ -23,7 +23,7 @@ from engine.markdown.extensions.toc_extractor import (
     HeadingNode,
     normalize_toc_structure,
 )
-from engine.tasks import update_post_derived_content
+from engine.publication import live_posts
 
 from .base import (
     SoftDeleteManager,
@@ -45,13 +45,7 @@ class PostQuerySet(SoftDeleteQuerySet):
         return self.filter(visibility=Post.Visibility.PRIVATE)
 
     def published(self):
-        now = timezone.now()
-        return self.filter(
-            Q(expire_at__isnull=True) | Q(expire_at__gt=now),
-            status=Post.Status.PUBLISHED,
-            published_at__isnull=False,
-            published_at__lte=now,
-        )
+        return self.filter(live_posts(public=False))
 
     def scheduled(self):
         now = timezone.now()
@@ -181,6 +175,21 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     # Markdown source of truth
     content_markdown = models.TextField(help_text="Author in markdown only.")
 
+    render_generation = models.PositiveBigIntegerField(default=0, editable=False)
+    render_pending = models.BooleanField(default=False, editable=False, db_index=True)
+    abstract_html = models.TextField(blank=True, editable=False)
+    correction = models.TextField(
+        blank=True,
+        help_text="Public correction, including date, affected passage and impact.",
+    )
+    evidence_note = models.TextField(
+        blank=True, help_text="Public explanation of evidence, uncertainty and limits."
+    )
+    research_review = models.BooleanField(
+        default=False,
+        help_text="Require a reviewed bibliography and ready assets before publication.",
+    )
+
     # Optional cached HTML (filled by your service/signal/Celery task)
     content_html_cached = models.TextField(
         blank=True, help_text="Optional cache of rendered+processed HTML."
@@ -279,6 +288,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     allow_comments = models.BooleanField(default=True)
     comment_count = models.PositiveIntegerField(default=0)
     view_count = models.PositiveIntegerField(default=0)
+    last_view_batch = models.UUIDField(null=True, editable=False)
     like_count = models.PositiveIntegerField(default=0)
     rating = models.DecimalField(max_digits=3, decimal_places=2, null=True, blank=True)
     certainty = models.PositiveIntegerField(choices=VALUE_CHOICES, default=1)
@@ -356,6 +366,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     # Lifecycle (model-only concerns)
     # ---------------------------
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
         if not self.slug:
             self.slug = self._unique_slug(slugify(self.title) or "post")
@@ -371,10 +382,53 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         else:
             try:
                 # Fetch the original object from DB
-                original = Post.all_objects.get(pk=self.pk)
+                original = Post.all_objects.select_for_update().get(pk=self.pk)
+                fields = kwargs.get("update_fields")
+
+                def changed(field):
+                    return (fields is None or field in fields) and getattr(
+                        original, field
+                    ) != getattr(self, field)
+
+                # Never write a worker's newer state back from a stale admin form.
+                for field in (
+                    "view_count",
+                    "last_view_batch",
+                    "render_generation",
+                    "render_pending",
+                    "abstract_html",
+                    "search_vector",
+                    "content_html_cached",
+                    "table_of_contents",
+                ):
+                    if fields is None or field not in fields:
+                        setattr(self, field, getattr(original, field))
+                run_async_tasks = any(
+                    changed(k)
+                    for k in (
+                        "title",
+                        "subtitle",
+                        "abstract",
+                        "description",
+                        "citation_style",
+                        "first_line_caps",
+                        "language",
+                        "correction",
+                        "evidence_note",
+                        "research_review",
+                        "status",
+                        "visibility",
+                        "is_deleted",
+                        "published_at",
+                    )
+                )
+                if changed("abstract"):
+                    self.abstract_html = ""
+                if changed("citation_style") or changed("first_line_caps"):
+                    self.content_html_cached = ""
                 if original.slug and original.slug != self.slug:
                     old_slug = original.slug
-                if original.content_markdown != self.content_markdown:
+                if changed("content_markdown"):
                     run_async_tasks = True
                     content_changed = True
                     self.version = original.version + 1
@@ -403,6 +457,14 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         self.word_count = self._compute_word_count(self.content_markdown or "")
         self.reading_time_minutes = max(1, round(self.word_count / 225.0 + 0.0001))
 
+        if run_async_tasks and kwargs.get("update_fields") is not None:
+            extras = {"content_html_cached", "abstract_html", "table_of_contents"}
+            if "status" in kwargs["update_fields"] and self.published_at:
+                extras.add("published_at")
+            if content_changed:
+                extras.update({"version", "word_count", "reading_time_minutes"})
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | extras
+        self.validate_research()
         # --- Save the model ---
         super().save(*args, **kwargs)
 
@@ -427,30 +489,41 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
                 },
             )
 
-        # --- Schedule slow tasks after transaction commits ---
-        # Guard the enqueue: if the broker is unreachable, .delay() raises, and
-        # because this runs in an on_commit callback the row is already saved —
-        # an unguarded failure would surface as a 500 on an otherwise-successful
-        # save. The content_html_cached was cleared above, so the detail view's
-        # live-render fallback keeps serving correct content until a worker runs.
-        if run_async_tasks:
+        if run_async_tasks and not self.is_deleted:
+            from engine.render_queue import request_render
 
-            def _enqueue_derived_content(pk=self.pk):
-                try:
-                    update_post_derived_content.delay(pk)
-                except Exception:
-                    import logging
+            request_render(self.pk)
 
-                    logging.getLogger("engine").warning(
-                        "Could not enqueue derived-content render for post %s "
-                        "(broker unreachable?); serving live-rendered HTML until "
-                        "a worker runs.",
-                        pk,
-                    )
+    def validate_research(self):
+        if (
+            not self.research_review
+            or self.is_deleted
+            or self.status not in (self.Status.PUBLISHED, self.Status.SCHEDULED)
+        ):
+            return
+        from engine.markdown.lint import lint_markdown, summarize
 
-            transaction.on_commit(_enqueue_derived_content)
+        issues = lint_markdown(
+            self.content_markdown,
+            post_assets=self.post_assets.select_related("asset") if self.pk else [],
+            current_post_pk=self.pk,
+        )
+        blocking = [
+            issue
+            for issue in issues
+            if issue.kind in {"citation", "asset", "fence", "alt"}
+        ]
+        if blocking:
+            raise ValidationError({"content_markdown": summarize(blocking)})
+        if not self.evidence_note.strip():
+            raise ValidationError(
+                {
+                    "evidence_note": "Describe evidence and limitations before publishing research."
+                }
+            )
 
     def clean(self):
+        self.validate_research()
         if self.expire_at and self.published_at and self.expire_at <= self.published_at:
             raise ValidationError(
                 {"expire_at": "Expiration must be after the publish time."}
@@ -596,6 +669,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         "button.copy-section-link-button",
         "span.block-button-bar",
         "a.reference-anchor",
+        "button.copy-citation-button",
     )
 
     def get_feed_html(self) -> str:
@@ -737,8 +811,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         if include_private:
             visibilities += [Post.Visibility.UNLISTED, Post.Visibility.PRIVATE]
         qs = qs.filter(
-            target_post__status=Post.Status.PUBLISHED,
-            target_post__is_deleted=False,
+            live_posts("target_post__", public=False),
             target_post__visibility__in=visibilities,
         )
         return [sim.target_post for sim in qs[:limit]]
@@ -774,6 +847,23 @@ class PostSlugHistory(models.Model):
 
     def __str__(self) -> str:
         return f"{self.old_slug} → {self.post.slug}"
+
+
+class PublishedEdition(models.Model):
+    """Immutable metadata and evidence snapshot. Only public correction text is shown."""
+
+    post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="editions")
+    generation = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    snapshot = models.JSONField()
+
+    class Meta:
+        ordering = ["-generation"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["post", "generation"], name="edition_generation"
+            )
+        ]
 
 
 class PostRevision(models.Model):

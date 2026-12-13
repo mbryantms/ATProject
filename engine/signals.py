@@ -8,7 +8,6 @@ and cache invalidation for citation formatting.
 import logging
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db.models.signals import (
     m2m_changed,
     post_delete,
@@ -119,63 +118,48 @@ def cleanup_internal_links_on_delete(sender, instance, **kwargs):
         )
 
 
-@receiver(post_save, sender=Source)
-def invalidate_citeproc_cache_on_source_save(sender, instance, **kwargs):
-    """
-    Invalidate citeproc formatting cache when a Source record changes.
-
-    The citeproc cache uses keys prefixed with "citeproc:" — delete them all
-    so that citations re-render with updated source metadata.
-    """
-    try:
-        cache.delete_pattern("citeproc:*")
-    except AttributeError:
-        # LocMemCache doesn't support delete_pattern; skip in dev
-        pass
-
-
 @receiver(pre_save, sender=Source)
 def flag_source_url_for_archival(sender, instance, **kwargs):
-    """
-    Stamp the instance when its URL is new or changed, so the post_save
-    handler knows to enqueue proactive Wayback archival. pre_save is the
-    last point where the old row is still readable.
-    """
-    if not instance.url:
-        instance._url_needs_archival = False
-        return
-    if not instance.pk:
-        instance._url_needs_archival = True
-        return
-    old_url = (
-        Source.all_objects.filter(pk=instance.pk).values_list("url", flat=True).first()
+    old = (
+        Source.all_objects.filter(pk=instance.pk)
+        .values("url", "archive_consent")
+        .first()
+        if instance.pk
+        else None
     )
-    instance._url_needs_archival = instance.url != old_url
+    if old and old["url"] != instance.url:
+        instance.archive_consent = False
+        instance.url_archive = ""
+        instance.url_status = "unchecked"
+    instance._url_needs_archival = instance.archive_consent and (
+        not old or not old["archive_consent"]
+    )
+
+
+def schedule_archive(pk):
+    from django.db import transaction
+
+    def enqueue():
+        from engine.bibliography.tasks import archive_source_url
+
+        source = Source.objects.filter(pk=pk).first()
+        if source and source.may_archive:
+            archive_source_url.delay(pk)
+
+    if settings.WAYBACK_AUTO_SUBMIT:
+        transaction.on_commit(enqueue, robust=True)
+
+
+@receiver(post_save, sender=PostCitation)
+def archive_new_citation(sender, instance, created, **kwargs):
+    if created:
+        schedule_archive(instance.source_id)
 
 
 @receiver(post_save, sender=Source)
-def archive_source_url_on_save(sender, instance, created, **kwargs):
-    """
-    Proactively archive a source's URL in the Wayback Machine when the
-    source is created with a URL or its URL changes.
-
-    Disabled under test (WAYBACK_AUTO_SUBMIT) so eager Celery doesn't hit
-    archive.org from the suite. Bulk .update() paths (link checker) don't
-    fire signals, so periodic checks never re-trigger submission.
-    """
-    if not getattr(settings, "WAYBACK_AUTO_SUBMIT", True):
-        return
-    if not getattr(instance, "_url_needs_archival", False):
-        return
-    instance._url_needs_archival = False
-    from engine.bibliography.tasks import archive_source_url
-
-    try:
-        archive_source_url.delay(instance.pk)
-    except Exception as exc:  # broker unreachable, etc.
-        logger.warning(
-            "Could not enqueue Wayback archival for source %s: %s", instance.pk, exc
-        )
+def archive_source_url_on_save(sender, instance, **kwargs):
+    if getattr(instance, "_url_needs_archival", False):
+        schedule_archive(instance.pk)
 
 
 @receiver(post_save, sender=Source)
@@ -249,27 +233,64 @@ def rerender_citing_posts_on_file_change(sender, instance, **kwargs):
     flow closes via the post admin's save_related hook). Enqueued on commit
     so the worker can't race the uncommitted file row.
     """
-    from django.db import transaction
+    from engine.render_queue import refresh_source
 
-    source_id = instance.source_id
-    if not source_id:
-        return
+    refresh_source(instance.source_id)
 
-    def _enqueue():
-        from engine.tasks import update_post_derived_content
 
-        post_ids = PostCitation.objects.filter(source_id=source_id).values_list(
-            "post_id", flat=True
+@receiver(post_save, sender=Source)
+def source_edited(sender, instance, created, **kwargs):
+    if not created:
+        from engine.render_queue import refresh_source
+
+        refresh_source(instance.pk)
+
+
+@receiver(post_save, sender=PostCitation)
+def annotation_edited(sender, instance, created, update_fields=None, **kwargs):
+    if not created and (update_fields is None or "annotation" in update_fields):
+        from engine.render_queue import request_render
+
+        request_render(instance.post_id, clear=True)
+
+
+@receiver(m2m_changed, sender=Post.co_authors.through)
+def byline_changed(sender, instance, action, reverse, pk_set, **kwargs):
+    from engine.render_queue import request_render
+
+    if reverse and action == "pre_clear":
+        instance._byline_ids = list(
+            Post.objects.filter(co_authors=instance).values_list("pk", flat=True)
         )
-        for pk in post_ids:
-            try:
-                update_post_derived_content.delay(pk)
-            except Exception as exc:  # broker unreachable, etc.
-                logger.warning(
-                    "Could not enqueue bibliography re-render for post %s: %s", pk, exc
-                )
+    if action in {"post_add", "post_remove", "post_clear"}:
+        for pk in (
+            (pk_set or getattr(instance, "_byline_ids", ()))
+            if reverse
+            else [instance.pk]
+        ):
+            request_render(pk)
 
-    transaction.on_commit(_enqueue)
+
+@receiver(post_save, sender="engine.PostFurtherReading")
+@receiver(post_delete, sender="engine.PostFurtherReading")
+@receiver(post_save, sender=PostAsset)
+@receiver(post_delete, sender=PostAsset)
+def attachment_changed(sender, instance, **kwargs):
+    from engine.render_queue import request_render
+
+    request_render(instance.post_id, clear=True)
+
+
+@receiver(post_save, sender=Asset)
+def asset_edited(sender, instance, created, update_fields=None, **kwargs):
+    if not created and (
+        not update_fields
+        or set(update_fields)
+        & {"alt_text", "caption", "file", "status", "title", "key"}
+    ):
+        from engine.tasks import _rerender_posts_referencing_asset
+
+        _rerender_posts_referencing_asset(instance)
 
 
 # NOTE: Previous handlers update_backlinks_when_slug_changes and

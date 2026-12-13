@@ -97,12 +97,23 @@ class PostDetailViewTests(TestSetupMixin, TestCase):
         initial_count = self.published_post.view_count
         self.client.get(f"/posts/{self.published_post.slug}/")
         self.published_post.refresh_from_db()
+        self.assertEqual(self.published_post.view_count, initial_count)
+        from engine.tasks import flush_views
+
+        flush_views.run()
+        flush_views.run()
+        self.published_post.refresh_from_db()
         self.assertEqual(self.published_post.view_count, initial_count + 1)
 
     def test_view_count_does_not_increment_for_staff(self):
         self.client.login(username="author", password="testpass123")
+        from engine.tasks import flush_views
+
+        flush_views.run()
+        self.published_post.refresh_from_db()
         initial_count = self.published_post.view_count
         self.client.get(f"/posts/{self.published_post.slug}/")
+        flush_views.run()
         self.published_post.refresh_from_db()
         self.assertEqual(self.published_post.view_count, initial_count)
 

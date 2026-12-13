@@ -32,6 +32,13 @@ class EditorUploadTests(TestCase):
         cls.staff = User.objects.create_user(
             username="writer", password="pw", is_staff=True
         )
+        from django.contrib.auth.models import Permission
+
+        cls.staff.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="engine", codename="add_asset"
+            )
+        )
         cls.post = Post.objects.create(
             title="Draft In Progress",
             content_markdown="Working…",

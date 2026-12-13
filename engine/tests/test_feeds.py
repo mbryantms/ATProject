@@ -129,7 +129,7 @@ class GlobalFeedTests(FeedSetupMixin, TestCase):
             '<span class="reference-text">Author (2024).</span>'
             "</li></ol>"
         )
-        self.published_post.save()
+        self.published_post.save(update_fields=["content_html_cached"])
         response = self.client.get("/feed/")
         body = response.content.decode("utf-8")
         self.assertNotIn("copy-section-link-button", body)

@@ -191,6 +191,55 @@ def _stamp_asset_details(figure, asset, gallery: dict | None) -> None:
         figure["data-title"] = title
 
 
+def _add_evidence(soup, figure, attachment):
+    if not attachment:
+        return
+
+    def element(parent, name, text=None, **attrs):
+        node = soup.new_tag(name, attrs=attrs)
+        if text is not None:
+            node.string = str(text)
+        parent.append(node)
+        return node
+
+    for field, label in (
+        ("source_locator", "Source"),
+        ("figure_credit", "Credit"),
+        ("reuse_terms", "Reuse"),
+    ):
+        if value := getattr(attachment, field):
+            element(figure, "div", f"{label} · {value}", **{"class": "figure-credit"})
+    if attachment.long_description:
+        details = element(figure, "details")
+        element(details, "summary", "Figure description")
+        element(details, "div", attachment.long_description)
+    if data := attachment.comparison:
+        from engine.models.figures import validate_comparison
+
+        validate_comparison(data)
+        rows = data["rows"]
+        maximum = max(row[1] for row in rows) or 1
+        table = element(figure, "table", **{"class": "figure-data"})
+        element(table, "caption", data["unit"])
+        header = element(element(table, "thead"), "tr")
+        for label in ("Observation", data["unit"], "Source"):
+            element(header, "th", label, scope="col")
+        body = element(table, "tbody")
+        for label, value, locator in rows:
+            row = element(body, "tr")
+            element(row, "th", label, scope="row")
+            cell = element(row, "td", value)
+            element(
+                cell,
+                "meter",
+                min="0",
+                max=str(maximum),
+                value=str(value),
+                **{"aria-hidden": "true"},
+            )
+            element(row, "td", locator)
+
+
 def enhance_image_assets(html: str, context: dict) -> str:
     """
     Enhance image assets with responsive attributes and lazy loading.
@@ -215,6 +264,15 @@ def enhance_image_assets(html: str, context: dict) -> str:
     from engine.models import Asset, AssetMetadata
 
     soup = get_shared_soup(html, context)
+    post = context.get("post")
+    attachments = {}
+    if (
+        getattr(post, "pk", None)
+        and hasattr(post, "post_assets")
+        and "#asset-data:" in html
+    ):
+        for item in post.post_assets.select_related("asset"):
+            attachments.setdefault(item.asset.key, item)
     lcp_emitted = False  # first eligible image gets fetchpriority="high"
 
     for img in list(soup.find_all("img")):
@@ -249,7 +307,8 @@ def enhance_image_assets(html: str, context: dict) -> str:
                     metadata["height"] = part
 
         try:
-            asset = Asset.objects.get(key=asset_key)
+            attachment = attachments.get(asset_key)
+            asset = attachment.asset if attachment else Asset.objects.get(key=asset_key)
         except Asset.DoesNotExist:
             continue
 
@@ -431,9 +490,9 @@ def enhance_image_assets(html: str, context: dict) -> str:
         ]
         img_classes = ["focusable", "gallery-image"] + img_only_classes
 
-        if "invert" in img.get("alt", "").lower():
-            if "invert" not in img_classes:
-                img_classes.append("invert")
+        if "invert" in img_classes or (attachment and attachment.invert_in_dark):
+            if "dark-mode-invert" not in img_classes:
+                img_classes.append("dark-mode-invert")
 
         img["class"] = img_classes
 
@@ -518,6 +577,7 @@ def enhance_image_assets(html: str, context: dict) -> str:
 
             figure.append(outer_wrapper)
             _stamp_asset_details(figure, asset, gallery)
+            _add_evidence(soup, figure, attachment)
             figure_parent.insert(figure_index, figure)
 
         else:
@@ -594,6 +654,7 @@ def enhance_image_assets(html: str, context: dict) -> str:
 
             figure.append(outer_wrapper)
             _stamp_asset_details(figure, asset, gallery)
+            _add_evidence(soup, figure, attachment)
 
             if replace_parent and img_parent_parent is not None:
                 img_parent_parent.insert(img_parent_index, figure)

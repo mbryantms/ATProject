@@ -15,7 +15,8 @@ def render_markdown(text, context=None):
         text: Raw markdown text
         context: Optional dict for processors that need additional data
     """
-    context = context or {}
+    if context is None:
+        context = {}
 
     # Pre-processing: Before markdown conversion
     text = apply_preprocessors(text, context)

@@ -11,6 +11,8 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.generic import DetailView, ListView, TemplateView
 
+from engine.publication import live_posts
+
 from .mixins import SEOContextMixin
 from .models import (
     Category,
@@ -140,14 +142,7 @@ def _taxonomy_post_filter(user, now):
     """
     if user.is_authenticated and (user.is_staff or user.is_superuser):
         return Q(posts__is_deleted=False)
-    return Q(
-        Q(posts__expire_at__isnull=True) | Q(posts__expire_at__gt=now),
-        posts__is_deleted=False,
-        posts__status=Post.Status.PUBLISHED,
-        posts__visibility=Post.Visibility.PUBLIC,
-        posts__published_at__isnull=False,
-        posts__published_at__lte=now,
-    )
+    return live_posts("posts__", now=now)
 
 
 def _attach_row_tags(sections, exclude_slug=None, limit=3):
@@ -224,6 +219,7 @@ class IndexView(SEOContextMixin, TemplateView):
                 "pagefeaturedcategory_set__category",
             ).get(slug=self.PAGE_SLUG, is_active=True)
             context["intro_html"] = page.content_html
+            context["needs_math"] = needs_math(page.content_html)
             context["intro_toc"] = page.toc_tree if page.show_toc else []
             featured_tags_config = page.get_featured_tags_config()
             featured_categories_config = page.get_featured_categories_config()
@@ -725,6 +721,7 @@ class PageView(SEOContextMixin, TemplateView):
             context["page"] = page
             context["page_title"] = page.title
             context["content_html"] = page.content_html
+            context["needs_math"] = needs_math(page.content_html)
             context["toc_nodes"] = page.toc_tree if page.show_toc else []
             context["seo_title"] = page.title
         except Page.DoesNotExist:
@@ -758,14 +755,7 @@ class FeedIndexView(SEOContextMixin, TemplateView):
             cat_post_filter = Q(posts__is_deleted=False)
             series_post_filter = Q(posts__is_deleted=False)
         else:
-            cat_post_filter = Q(
-                posts__is_deleted=False,
-                posts__status=Post.Status.PUBLISHED,
-                posts__visibility=Post.Visibility.PUBLIC,
-                posts__published_at__isnull=False,
-                posts__published_at__lte=now,
-            )
-            series_post_filter = cat_post_filter
+            cat_post_filter = series_post_filter = live_posts("posts__", now=now)
 
         context["categories"] = (
             Category.objects.annotate(post_count=Count("posts", filter=cat_post_filter))
@@ -780,6 +770,13 @@ class FeedIndexView(SEOContextMixin, TemplateView):
             .order_by("title")
         )
         return context
+
+
+def needs_math(html):
+    return any(
+        marker in (html or "")
+        for marker in ('class="math ', 'class="math"', "<math", "data-math")
+    )
 
 
 class PostDetailView(SEOContextMixin, DetailView):
@@ -818,21 +815,14 @@ class PostDetailView(SEOContextMixin, DetailView):
             "categories",
             "tags",
             "co_authors",
-            "post_assets__asset",  # Prefetch for asset resolution in markdown
         )
         user = self.request.user
         now = timezone.now()
         if user.is_authenticated and (user.is_staff or user.is_superuser):
             # Staff can view anything (including soft-deleted for diagnostics)
             return qs
-        # Public visitors: published, visible, not soft-deleted, not expired.
         return qs.filter(
-            Q(expire_at__isnull=True) | Q(expire_at__gt=now),
-            is_deleted=False,
-            status=Post.Status.PUBLISHED,
-            visibility__in=[Post.Visibility.PUBLIC, Post.Visibility.UNLISTED],
-            published_at__isnull=False,
-            published_at__lte=now,
+            live_posts(now=now, public=False), visibility__in=["public", "unlisted"]
         )
 
     def get_object(self, queryset=None):
@@ -841,31 +831,47 @@ class PostDetailView(SEOContextMixin, DetailView):
         user = self.request.user
         is_staff = user.is_authenticated and (user.is_staff or user.is_superuser)
         if not is_staff and obj.is_published:
-            Post.objects.filter(pk=obj.pk).update(view_count=F("view_count") + 1)
-            obj.view_count += 1  # keep in-memory object in sync
+            from .impressions import record
+
+            if self.request.method == "GET":
+                record(obj.pk)
         return obj
 
     def get_context_data(self, **kwargs):
         """Add backlinks and other context data to the template."""
         context = super().get_context_data(**kwargs)
         post = self.object
+        context["needs_math"] = (
+            needs_math(post.content_html_cached)
+            or needs_math(post.abstract_html)
+            or (not post.content_html_cached and "$" in post.content_markdown)
+            or (not post.abstract_html and "$" in post.abstract)
+        )
+        context["byline"] = [
+            u.get_full_name() or u.username
+            for u in [post.author, *post.co_authors.all()]
+        ]
+        context["article_url"] = self.request.build_absolute_uri(
+            post.get_absolute_url()
+        )
+        context["show_updated"] = bool(
+            post.published_at
+            and timezone.localdate(post.published_at)
+            < timezone.localdate(post.updated_at)
+        )
 
         # Get backlinks (posts that link to this post)
         from engine.links.extractor import get_backlinks_for_post
 
         backlinks = get_backlinks_for_post(post, published_only=True, public_only=True)
 
-        context["backlinks"] = backlinks
-        context["backlinks_count"] = backlinks.count()
+        context["backlinks"] = list(backlinks)
+        context["backlinks_count"] = len(context["backlinks"])
 
         similar_sims = (
             PostSimilarity.objects.filter(
+                live_posts("target_post__"),
                 source_post=post,
-                target_post__status=Post.Status.PUBLISHED,
-                target_post__is_deleted=False,
-                # Unlisted posts are link-only: viewable at their URL but never
-                # advertised on other pages, so only PUBLIC targets appear here.
-                target_post__visibility=Post.Visibility.PUBLIC,
             )
             .select_related("target_post", "target_post__series")
             .prefetch_related("target_post__tags", "target_post__categories")
@@ -892,6 +898,20 @@ class PostDetailView(SEOContextMixin, DetailView):
             )
         else:
             context["toc_nodes"] = []
+
+        # Preserve the editorial tree and number only article sections. Keep
+        # supporting material in its own unnumbered group, in document order.
+        context["toc_sections"] = []
+        context["toc_supplements"] = []
+        for item in context["toc_nodes"]:
+            supplemental = not item["children"] and item["id"] in {
+                "references",
+                "footnotes",
+                "further-reading",
+                "backlinks-section",
+                "similar-posts-section",
+            }
+            context["toc_supplements" if supplemental else "toc_sections"].append(item)
 
         # Series prev/next navigation
         if post.series:
@@ -935,6 +955,7 @@ class PostDetailView(SEOContextMixin, DetailView):
         context["seo_title"] = post.title
         context["seo_description"] = post.get_meta_description()
         context["seo_canonical"] = post.get_canonical_url(site_url)
+        context["article_url"] = context["seo_canonical"] or context["article_url"]
         context["seo_image"] = og_image
         context["seo_og_type"] = "article"
         context["seo_twitter_card"] = "summary_large_image" if og_image else "summary"
@@ -942,8 +963,8 @@ class PostDetailView(SEOContextMixin, DetailView):
         context["seo_published_time"] = post.published_at
         context["seo_modified_time"] = post.updated_at
         context["seo_author"] = post.author.get_full_name() or post.author.username
-        context["seo_tags"] = list(post.tags.values_list("name", flat=True))
-        category_names = list(post.categories.values_list("name", flat=True))
+        context["seo_tags"] = [t.name for t in post.tags.all()]
+        category_names = [c.name for c in post.categories.all()]
         context["seo_section"] = category_names[0] if category_names else None
         context["seo_keywords"] = context["seo_tags"] + category_names
         context["seo_word_count"] = post.word_count
@@ -951,7 +972,7 @@ class PostDetailView(SEOContextMixin, DetailView):
 
         # Breadcrumbs
         breadcrumbs = [{"name": "Home", "url": f"{site_url}/"}]
-        first_cat = post.categories.first()
+        first_cat = next(iter(post.categories.all()), None)
         if first_cat:
             breadcrumbs.append(
                 {
@@ -1070,12 +1091,6 @@ class SeriesDetailView(SEOContextMixin, DetailView):
 # Bibliography: public library page + exports
 # ---------------------------------------------------------------------------
 
-_PUBLIC_CITATION_FILTER = Q(
-    post_citations__post__is_deleted=False,
-    post_citations__post__status="published",
-    post_citations__post__visibility="public",
-)
-
 
 class LibraryView(SEOContextMixin, TemplateView):
     """
@@ -1096,7 +1111,7 @@ class LibraryView(SEOContextMixin, TemplateView):
         sources = Source.objects.cited_publicly().annotate(
             cited_count=Count(
                 "post_citations",
-                filter=_PUBLIC_CITATION_FILTER,
+                filter=live_posts("post_citations__post__"),
                 distinct=True,
             )
         )
@@ -1112,6 +1127,7 @@ class LibraryView(SEOContextMixin, TemplateView):
                 authors_text=Cast("authors", TextField())
             ).filter(
                 Q(title__icontains=query)
+                | Q(doi__iexact=query.removeprefix("https://doi.org/"))
                 | Q(citation_key__icontains=query)
                 | Q(container_title__icontains=query)
                 | Q(authors_text__icontains=query)
@@ -1122,7 +1138,7 @@ class LibraryView(SEOContextMixin, TemplateView):
             sources = sources.filter(source_type=source_type)
 
         year = self.request.GET.get("year", "").strip()
-        if year.isdigit():
+        if year.isascii() and year.isdigit() and len(year) <= 4:
             sources = sources.filter(**{"issued_date__date-parts__0__0": int(year)})
 
         sort = self.request.GET.get("sort", "cited")
@@ -1135,11 +1151,7 @@ class LibraryView(SEOContextMixin, TemplateView):
         sources = sources.prefetch_related(
             Prefetch(
                 "post_citations",
-                queryset=PostCitation.objects.filter(
-                    post__is_deleted=False,
-                    post__status="published",
-                    post__visibility="public",
-                )
+                queryset=PostCitation.objects.filter(live_posts("post__"))
                 .select_related("post")
                 .order_by("-post__published_at"),
                 to_attr="public_citations",
@@ -1193,12 +1205,7 @@ def _visible_posts_for(user):
     if user.is_authenticated and (user.is_staff or user.is_superuser):
         return qs
     return qs.filter(
-        Q(expire_at__isnull=True) | Q(expire_at__gt=now),
-        is_deleted=False,
-        status=Post.Status.PUBLISHED,
-        visibility__in=[Post.Visibility.PUBLIC, Post.Visibility.UNLISTED],
-        published_at__isnull=False,
-        published_at__lte=now,
+        live_posts(now=now, public=False), visibility__in=["public", "unlisted"]
     )
 
 
@@ -1236,4 +1243,87 @@ def post_bibliography_export(request, slug, fmt):
     )
     if not sources:
         raise Http404("Post has no citations")
-    return _export_response(sources, fmt, f"{slug}-bibliography")
+    response = _export_response(sources, fmt, f"{slug}-bibliography")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Robots-Tag"] = "noindex"
+    return response
+
+
+def source_download(request, pk, extension):
+    """Check current rights even when an old article or feed contains the link."""
+    from django.http import FileResponse
+    from django.shortcuts import get_object_or_404
+
+    files = SourceFile.objects.filter(source__is_deleted=False)
+    if not request.user.has_perm("engine.view_sourcefile"):
+        files = files.filter(is_public=True, source__in=Source.objects.cited_publicly())
+    item = get_object_or_404(files, pk=pk)
+    if not item.file or item.extension != extension:
+        raise Http404
+    response = FileResponse(
+        item.file.open("rb"),
+        as_attachment=True,
+        filename=item.original_filename,
+        content_type="application/octet-stream",
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Robots-Tag"] = "noindex"
+    return response
+
+
+def source_detail(request, key):
+    from django.shortcuts import get_object_or_404
+
+    source = get_object_or_404(Source.objects.cited_publicly(), citation_key=key)
+    citations = (
+        source.post_citations.filter(live_posts("post__"))
+        .select_related("post")
+        .order_by("-post__published_at")
+    )
+    return render(
+        request,
+        "posts/source_detail.html",
+        {
+            "source": source,
+            "page_title": source.title,
+            "citations": citations,
+            "files": source.files.filter(is_public=True),
+        },
+    )
+
+
+def article_history(request, slug):
+    from django.shortcuts import get_object_or_404
+
+    post = get_object_or_404(Post.objects.published().public(), slug=slug)
+    # Never expose withdrawn copy or links in public history.
+    editions = (
+        post.editions.order_by("generation")
+        .values_list("created_at", "snapshot")
+        .iterator()
+    )
+    history = []
+    last = None
+    fields = {
+        "Text": ("version", "title", "subtitle", "abstract"),
+        "Authors": ("byline",),
+        "Evidence": ("evidence", "evidence_note"),
+        "Figures": ("figures",),
+        "Correction": ("correction",),
+    }
+    for created, snapshot in editions:
+        changes = (
+            ["First recorded edition"]
+            if last is None
+            else [
+                label
+                for label, keys in fields.items()
+                if any(snapshot.get(k) != last.get(k) for k in keys)
+            ]
+        )
+        if changes:
+            history.append((created, snapshot.get("version"), changes))
+        last = snapshot
+    return render(
+        request, "posts/article_history.html", {"post": post, "history": history[::-1]}
+    )

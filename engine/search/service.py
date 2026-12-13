@@ -5,6 +5,7 @@ Provides full-text search, fuzzy matching, tag/page search, and faceted filterin
 """
 
 import re
+from datetime import datetime, time, timedelta
 
 from django.contrib.postgres.search import (
     SearchHeadline,
@@ -14,8 +15,10 @@ from django.contrib.postgres.search import (
 )
 from django.db.models import Count, F, Q, Value
 from django.db.models.functions import Coalesce, ExtractYear, NullIf
+from django.utils import timezone
 
 from engine.models import Category, Page, Post, PostCitation, Series, Source, Tag
+from engine.publication import live_posts
 
 from .parser import parse_query, resolve_tag_aliases
 
@@ -122,6 +125,13 @@ def search_posts(
             snippet=Value(""),
         )
 
+    qs = _apply_filters(qs, parsed_query, filters)
+    qs = _order(qs, sort, has_fulltext)
+    total = qs.count()
+    return qs[offset : offset + limit], total, qs
+
+
+def _apply_filters(qs, parsed_query, filters):
     # Apply field-scoped filters from parsed query
     if parsed_query.title_filters:
         title_q = Q()
@@ -164,10 +174,18 @@ def search_posts(
         qs = qs.filter(categories__slug__in=filters["categories"])
 
     if filters.get("date_from"):
-        qs = qs.filter(published_at__gte=filters["date_from"])
+        qs = qs.filter(
+            published_at__gte=timezone.make_aware(
+                datetime.combine(filters["date_from"], time.min)
+            )
+        )
 
     if filters.get("date_to"):
-        qs = qs.filter(published_at__lte=filters["date_to"])
+        qs = qs.filter(
+            published_at__lt=timezone.make_aware(
+                datetime.combine(filters["date_to"] + timedelta(days=1), time.min)
+            )
+        )
 
     if filters.get("completion"):
         qs = qs.filter(completion_status__in=filters["completion"])
@@ -175,9 +193,10 @@ def search_posts(
     if filters.get("year"):
         qs = qs.filter(published_at__year=filters["year"])
 
-    qs = qs.distinct()
+    return qs.distinct()
 
-    # Sorting
+
+def _order(qs, sort, has_fulltext):
     if sort == "date-newest":
         qs = qs.order_by("-published_at")
     elif sort == "date-oldest":
@@ -191,10 +210,7 @@ def search_posts(
         else:
             qs = qs.order_by("-published_at")
 
-    total = qs.count()
-    results = qs[offset : offset + limit]
-
-    return results, total, qs
+    return qs.order_by(*qs.query.order_by, "pk")
 
 
 def search_posts_fuzzy(query_str, limit=5, user=None):
@@ -222,7 +238,7 @@ def _visible_post_filter(user=None):
     """Return a Q filter for counting only visible posts."""
     if user and user.is_authenticated and (user.is_staff or user.is_superuser):
         return Q(posts__is_deleted=False)
-    return Q(posts__status="published", posts__visibility="public")
+    return live_posts("posts__")
 
 
 def search_tags(query_str, limit=5, user=None):
@@ -275,22 +291,14 @@ def _visible_source_filter(user=None):
     """Q filter (on Source) limiting to sources cited in visible posts."""
     if _is_staff(user):
         return Q(post_citations__post__is_deleted=False)
-    return Q(
-        post_citations__post__is_deleted=False,
-        post_citations__post__status="published",
-        post_citations__post__visibility="public",
-    )
+    return live_posts("post_citations__post__")
 
 
 def _visible_citing_post_filter(user=None):
     """Q filter (on PostCitation) limiting to citations in visible posts."""
     if _is_staff(user):
         return Q(post__is_deleted=False)
-    return Q(
-        post__is_deleted=False,
-        post__status="published",
-        post__visibility="public",
-    )
+    return live_posts("post__")
 
 
 def search_sources(query_str, limit=5, user=None):
@@ -311,6 +319,7 @@ def search_sources(query_str, limit=5, user=None):
         Source.objects.filter(visible)
         .filter(
             Q(search_vector=query)
+            | Q(doi__iexact=query_str.removeprefix("https://doi.org/"))
             | Q(citation_key__icontains=query_str)
             | Q(title__icontains=query_str)
             | Q(container_title__icontains=query_str)
@@ -431,28 +440,28 @@ def build_search_results(
     )
 
     did_you_mean = None
-    fuzzy_results = []
-
-    # If no full-text results, try fuzzy title match then plain-text content search
     if total == 0 and parsed.fulltext_query.strip():
-        fuzzy_results, did_you_mean = search_posts_fuzzy(
-            parsed.fulltext_query, limit=5, user=user
+        term = parsed.fulltext_query
+        candidates = _apply_filters(_base_post_queryset(user), parsed, filters or {})
+        fuzzy = candidates.annotate(rank=TrigramSimilarity("title", term)).filter(
+            rank__gt=0.15
         )
-        # Final fallback: plain-text icontains on content fields.
-        # Catches words missed by the tsvector parser (e.g. slash-joined tokens).
-        if not fuzzy_results:
-            fuzzy_results = list(
-                _base_post_queryset(user)
-                .filter(
-                    Q(content_markdown__icontains=parsed.fulltext_query)
-                    | Q(title__icontains=parsed.fulltext_query)
-                )
-                .order_by("-published_at")[:limit]
+        if fuzzy.exists():
+            unsliced_qs = _order(fuzzy, sort, True)
+            did_you_mean = unsliced_qs.first().title
+        else:
+            unsliced_qs = _order(
+                candidates.filter(
+                    Q(content_markdown__icontains=term) | Q(title__icontains=term)
+                ),
+                sort,
+                False,
             )
+        total = unsliced_qs.count()
+        post_results = unsliced_qs[offset : offset + limit]
 
-    # Build post data
     posts_data = []
-    source = fuzzy_results if (total == 0 and fuzzy_results) else post_results
+    source = post_results
     for post in source:
         post_data = {
             "title": post.title,
@@ -524,8 +533,7 @@ def build_search_results(
 
         source_hits = list(search_sources(raw_query, limit=5, user=user))
         if source_hits:
-            # Sources have no public page; link each hit to its bibliography
-            # entry on the most recently published visible citing post.
+            # Keep the direct reference target alongside the library record.
             citing_post = {}
             citations = (
                 PostCitation.objects.filter(source__in=source_hits)
@@ -547,6 +555,7 @@ def build_search_results(
                         "year": src.year,
                         "type": src.get_source_type_display(),
                         "url": f"{post.get_absolute_url()}#ref-{src.citation_key}",
+                        "library_url": f"/library/source/{src.citation_key}/",
                         "cited_count": getattr(src, "cited_count", 0),
                     }
                 )
@@ -573,7 +582,7 @@ def build_search_results(
 
     return {
         "query": query_string,
-        "total": total if total > 0 else len(fuzzy_results),
+        "total": total,
         "results": {
             "posts": posts_data,
             "tags": tags_data,

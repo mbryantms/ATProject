@@ -139,7 +139,7 @@ def _extract_csl_number(formatted_html: str) -> tuple[str | None, str]:
 _COPY_BUTTON = (
     '<button type="button" class="copy-citation-button" '
     'title="Copy reference" aria-label="Copy reference to clipboard" '
-    'tabindex="-1">'
+    ">"
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512" aria-hidden="true">'
     '<path d="M280 64h40c35.3 0 64 28.7 64 64V448c0 35.3-28.7 64-64 64H64'
     "c-35.3 0-64-28.7-64-64V128C0 92.7 28.7 64 64 64h40 9.6C121 27.5 153.3 "

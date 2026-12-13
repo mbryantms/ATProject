@@ -323,7 +323,13 @@ a.citation:visited {
 
 .citation-tooltip {
   display: none;
-  position: absolute;
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: max-content;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 9999;
   max-width: 360px;
   padding: 0.75em 1em;
@@ -336,15 +342,33 @@ a.citation:visited {
   box-shadow: var(--AT-tooltip-shadow, 0 4px 16px rgba(0, 0, 0, 0.12));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  pointer-events: none;
+  pointer-events: auto;
 }
 
+.citation-tooltip :is(a, a:visited, a:hover) {
+  color: inherit;
+  text-decoration: underline;
+}
+.citation-tooltip a:focus-visible,
+a.citation:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.citation-tooltip .citation-bibliography {
+  display: block;
+  width: fit-content;
+  font: 500 0.76rem/1.5 var(--AT-sans-serif-font-stack);
+  margin-top: 0.25rem;
+  padding-block: 0.12rem;
+  text-underline-offset: 0.18em;
+}
+.citation-tooltip .csl-entry + .csl-entry {
+  border-top: 1px solid var(--AT-tooltip-border-color);
+  padding-top: 0.45em;
+  margin-top: 0.4em;
+}
 .citation-tooltip .csl-entry {
   display: block;
-}
-
-.citation-tooltip .csl-entry + .csl-entry {
-  margin-top: 0.4em;
 }
 
 .citation-tooltip .csl-entry i {
@@ -353,4 +377,14 @@ a.citation:visited {
 
 .citation-tooltip[data-show] {
   display: block;
+}
+
+.markdownBody a.citation:is(:link, :visited) {
+  color: var(--AT-citation-color);
+}
+.return-citation {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 0.9em;
+  padding-inline: 0.25em;
 }

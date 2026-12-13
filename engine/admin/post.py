@@ -441,6 +441,23 @@ class ContentAssetInline(admin.StackedInline):
 
 
 class PostAssetInline(ContentAssetInline):
+    fieldsets = [
+        *ContentAssetInline.fieldsets,
+        (
+            "Figure evidence",
+            {
+                "classes": ("collapse",),
+                "fields": (
+                    "figure_credit",
+                    "source_locator",
+                    "reuse_terms",
+                    "long_description",
+                    "invert_in_dark",
+                    "comparison",
+                ),
+            },
+        ),
+    ]
     model = PostAsset
     verbose_name = "Asset"
     verbose_name_plural = "Post Assets"
@@ -654,6 +671,8 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     )
 
     list_filter = (
+        "render_pending",
+        "research_review",
         "status",
         "completion_status",
         "visibility",
@@ -1227,6 +1246,10 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not (request.user.is_staff or request.user.is_superuser):
             return JsonResponse({"error": "Forbidden"}, status=403)
 
+        if not request.user.has_perm("engine.add_asset"):
+            return JsonResponse(
+                {"error": "Asset upload permission required"}, status=403
+            )
         uploaded = request.FILES.get("file")
         if uploaded is None:
             return JsonResponse({"error": "No file provided"}, status=400)
@@ -1699,7 +1722,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         from django.core.cache import cache as render_cache
 
         digest = hashlib.sha256(
-            f"{owner_type}:{object_id}:{content}".encode()
+            f"{owner_type}:{object_id}:{getattr(owner, 'render_generation', 0)}:{content}".encode()
         ).hexdigest()
         cache_key = f"admin-preview:{digest}"
         rendered = render_cache.get(cache_key)
@@ -1873,7 +1896,12 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         (
             "Editorial notes",
             {
-                "fields": ("completion_status",),
+                "fields": (
+                    "completion_status",
+                    "research_review",
+                    "evidence_note",
+                    "correction",
+                ),
                 "classes": ["collapse"],
                 "description": (
                     "<strong>Completion</strong> is an editorial label shown in "
@@ -2356,29 +2384,26 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not any(_formset_touched(fs) for fs in formsets):
             return
 
-        from django.db import transaction
+        from engine.render_queue import request_render
 
-        from engine.tasks import update_post_derived_content
-
-        def _enqueue(pk=form.instance.pk):
-            try:
-                update_post_derived_content.delay(pk)
-            except Exception:
-                messages.warning(
-                    request,
-                    "Annotation saved, but the re-render task could not be "
-                    "queued (broker unreachable?). The bibliography will "
-                    "update on the next content save.",
-                )
-
-        transaction.on_commit(_enqueue)
+        request_render(form.instance.pk, clear=True)
 
     @admin.action(description="Publish selected posts")
     def publish_selected(self, request, queryset):
         """Publish selected posts (go-live time + publisher via Post.publish)."""
         count = 0
         for post in queryset:
-            post.publish(by=request.user)
+            from django.core.exceptions import ValidationError
+
+            try:
+                post.publish(by=request.user)
+            except ValidationError as exc:
+                self.message_user(
+                    request,
+                    f"{post.title} · {' '.join(exc.messages)}",
+                    level=messages.ERROR,
+                )
+                continue
             count += 1
         self.message_user(request, f"Published {count} post(s).")
 
@@ -2447,43 +2472,14 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     @admin.action(description="Regenerate HTML cache & table of contents")
     def regenerate_html_cache(self, request, queryset):
-        """Re-render content and rebuild the cached HTML + TOC.
-
-        ``Post.save()`` clears the TOC when content changes and the Celery
-        pipeline eventually repopulates ``content_html_cached``. This action
-        forces that work synchronously for the selected posts, which is
-        useful after pipeline changes or a content/asset migration.
-        """
-        from engine.markdown.extensions.toc_extractor import extract_toc_from_html
-        from engine.markdown.renderer import render_markdown
+        """Use the same concurrency and retry rules as individual saves."""
+        from engine.render_queue import request_render
 
         count = 0
-        failed = 0
-        for post in queryset:
-            try:
-                context = {"post": post}
-                html = render_markdown(post.content_markdown or "", context=context)
-                post.content_html_cached = html
-                try:
-                    post.table_of_contents = extract_toc_from_html(html) or []
-                except Exception:
-                    # TOC extraction is best-effort; leave it empty on failure.
-                    post.table_of_contents = []
-                post.save(update_fields=["content_html_cached", "table_of_contents"])
-                count += 1
-            except Exception as exc:
-                failed += 1
-                self.message_user(
-                    request,
-                    f"Failed to re-render '{post.title}': {exc}",
-                    level=messages.ERROR,
-                )
-        self.message_user(
-            request,
-            f"Regenerated HTML + TOC for {count} post(s)"
-            + (f", {failed} failed." if failed else "."),
-            level=messages.SUCCESS if count else messages.WARNING,
-        )
+        for pk in queryset.values_list("pk", flat=True):
+            request_render(pk)
+            count += 1
+        self.message_user(request, f"Queued {count} post(s) for regeneration.")
 
     @admin.action(description="Attach @asset: references found in content")
     def attach_referenced_assets(self, request, queryset):

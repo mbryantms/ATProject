@@ -122,7 +122,7 @@ class PageAdminMarkdownTests(TestCase):
 
         for content in ("Preview", "![Diagram](@diagram)"):
             digest = hashlib.sha256(
-                f"page:{self.page.pk}:{content}".encode()
+                f"page:{self.page.pk}:0:{content}".encode()
             ).hexdigest()
             cache.delete(f"admin-preview:{digest}")
 

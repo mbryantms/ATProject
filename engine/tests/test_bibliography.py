@@ -148,21 +148,20 @@ class CitationCachingTests(TestCase):
             },
         ]
 
-        # First call — populates cache
+        from engine.bibliography.formatter import FormattedOutput
+
         with patch(
             "engine.bibliography.formatter._format_via_citeproc",
-            side_effect=Exception("subprocess not available"),
-        ):
+            side_effect=[
+                RuntimeError("temporary"),
+                FormattedOutput(citations=["real"]),
+            ],
+        ) as formatter:
+            degraded = format_citations(items, clusters, style="apa")
+            self.assertTrue(degraded.is_fallback)
             result1 = format_citations(items, clusters, style="apa")
-
-        # Second call with same inputs — should hit cache (no subprocess call).
-        # The cache key is based on the hash of inputs; verify it exists
-        # by checking that format_citations returns the same result
-        with patch(
-            "engine.bibliography.formatter._format_via_citeproc",
-            side_effect=Exception("should not be called"),
-        ):
             result2 = format_citations(items, clusters, style="apa")
-
+            self.assertEqual(formatter.call_count, 2)
+            self.assertFalse(result2.is_fallback)
         self.assertEqual(result1.citations, result2.citations)
         self.assertEqual(result1.bibliography, result2.bibliography)

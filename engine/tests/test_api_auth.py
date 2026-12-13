@@ -51,8 +51,23 @@ class ApiAuthTests(TestCase):
         response = dummy_view(request)
         self.assertEqual(response.status_code, 401)
 
+    def test_staff_without_upload_permission_is_denied(self):
+        request = self.factory.get("/api/test/")
+        request.user = self.staff_user
+        self.assertEqual(dummy_view(request).status_code, 403)
+
     def test_valid_bearer_token_succeeds(self):
-        with self.settings(PRESIGNED_UPLOAD_API_TOKEN="test-secret-token"):
+        from django.contrib.auth.models import Permission
+
+        self.staff_user.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="engine", codename="add_asset"
+            )
+        )
+        with self.settings(
+            PRESIGNED_UPLOAD_API_TOKEN="test-secret-token",
+            PRESIGNED_UPLOAD_USER="staffuser",
+        ):
             request = self.factory.get(
                 "/api/test/",
                 HTTP_AUTHORIZATION="Bearer test-secret-token",
@@ -60,6 +75,7 @@ class ApiAuthTests(TestCase):
             request.user = self._anonymous_user()
             response = dummy_view(request)
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(request.api_user, self.staff_user)
 
     def test_bearer_token_without_configured_token_returns_401(self):
         """If PRESIGNED_UPLOAD_API_TOKEN is not set, bearer auth should fail."""

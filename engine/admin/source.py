@@ -63,7 +63,7 @@ class SourceFileInline(admin.TabularInline):
             try:
                 return format_html(
                     '<a href="{}" target="_blank" rel="noopener">{}</a>',
-                    obj.file.url,
+                    obj.get_absolute_url(),
                     obj.original_filename or obj.file.name,
                 )
             except ValueError:
@@ -180,7 +180,7 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         (
             "Content",
             {
-                "fields": ("abstract", "language", "note"),
+                "fields": ("abstract", "language", "note", "archive_consent"),
                 "classes": ("collapse",),
             },
         ),
@@ -378,16 +378,20 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         result = check_url(obj.url)
         status = result["status"]
         archive_url = obj.url_archive
-        if status == "broken":
+        if status == "broken" and obj.may_archive:
             archive_url = check_wayback_machine(obj.url) or archive_url
             if archive_url and archive_url != obj.url_archive:
                 status = "archived"
-        Source.objects.filter(pk=obj.pk).update(
+        Source.objects.filter(pk=obj.pk, url=obj.url).update(
             url_status=status,
             url_last_checked=timezone.now(),
             url_check_count=obj.url_check_count + 1,
             url_archive=archive_url,
         )
+        if status != obj.url_status or archive_url != obj.url_archive:
+            from engine.render_queue import refresh_source
+
+            refresh_source(obj.pk)
         level = messages.SUCCESS if status in ("ok", "redirect") else messages.WARNING
         messages.add_message(
             request, level, f"URL check complete: status is “{status}”."

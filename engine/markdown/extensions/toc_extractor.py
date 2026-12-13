@@ -169,12 +169,13 @@ def normalize_toc_structure(items: Iterable[Mapping[str, Any]]) -> list[HeadingN
         return []
 
     has_children = any(
-        isinstance(item.get("children"), Iterable)
+        bool(item.get("children"))
+        and isinstance(item.get("children"), Iterable)
         and not isinstance(item.get("children"), (str, bytes, Mapping))
         for item in candidates
     )
 
-    # If at least one item already declares children, respect that structure.
+    # Flat imports sometimes put an empty children array on every heading.
     if has_children:
         normalized: list[HeadingNode] = []
         for item in candidates:

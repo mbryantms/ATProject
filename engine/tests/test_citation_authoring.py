@@ -186,6 +186,7 @@ class SourceChangeFormButtonTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
 
+    @patch("engine.models.Source.may_archive", True)
     @patch("engine.bibliography.link_checker.check_wayback_machine")
     @patch("engine.bibliography.link_checker.check_url")
     def test_check_url_records_archived_status(self, mock_check, mock_wayback):

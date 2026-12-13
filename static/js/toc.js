@@ -39,7 +39,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (targets.size === 0) return;
 
-  const clearActive = () => links.forEach((a) => (a.dataset.active = 'false'));
+  const clearActive = () =>
+    links.forEach((a) => {
+      a.dataset.active = 'false';
+      a.removeAttribute('aria-current');
+    });
 
   const obs = new IntersectionObserver(
     (entries) => {
@@ -51,7 +55,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (visible) {
         clearActive();
         const link = targets.get(visible.target);
-        if (link) link.dataset.active = 'true';
+        if (link) {
+          link.dataset.active = 'true';
+          link.setAttribute('aria-current', 'location');
+        }
       }
     },
     { rootMargin: '0px 0px -70% 0px', threshold: [0.1, 0.5, 1] },
@@ -62,11 +69,15 @@ document.addEventListener('DOMContentLoaded', () => {
   // Optional: smooth scroll for in-page anchor clicks
   root.addEventListener('click', (e) => {
     const a = e.target.closest('a[data-toc-link]');
-    if (!a) return;
+    if (!a || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const id = a.getAttribute('data-target-id');
     const tgt = id ? document.getElementById(id) : null;
     if (!tgt) return;
     e.preventDefault();
+    if (root.classList.contains('article-contents')) {
+      if (!tgt.hasAttribute('tabindex')) tgt.tabIndex = -1;
+      tgt.focus({ preventScroll: true });
+    }
     // Adjust for sticky headers if you have them (e.g., 80px)
     const y = tgt.getBoundingClientRect().top + window.scrollY - 80;
     window.scrollTo({ top: y, behavior: 'smooth' });

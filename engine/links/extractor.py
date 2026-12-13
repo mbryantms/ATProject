@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 from django.db import transaction
 
+from engine.publication import live_posts
+
 logger = logging.getLogger(__name__)
 
 
@@ -289,10 +291,7 @@ def get_backlinks_for_post(post, published_only=True, public_only=True):
     ).select_related("source_post", "source_post__author")
 
     if published_only:
-        queryset = queryset.filter(
-            source_post__status=Post.Status.PUBLISHED,
-            source_post__published_at__isnull=False,
-        )
+        queryset = queryset.filter(live_posts("source_post__", public=False))
 
     if public_only:
         queryset = queryset.filter(source_post__visibility=Post.Visibility.PUBLIC)

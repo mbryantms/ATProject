@@ -163,17 +163,24 @@ def check_source_urls(batch_size: int = 50, max_age_days: int = 7) -> dict:
 
         # If broken, check Wayback Machine
         archive_url = ""
-        if status == "broken":
+        if status == "broken" and source.may_archive:
             archive_url = check_wayback_machine(source.url) or ""
             if archive_url:
                 status = "archived"
 
-        Source.objects.filter(pk=source.pk).update(
+        Source.objects.filter(pk=source.pk, url=source.url).update(
             url_status=status,
             url_last_checked=timezone.now(),
             url_check_count=source.url_check_count + 1,
             url_archive=archive_url or source.url_archive,
         )
+        if (
+            status != source.url_status
+            or (archive_url or source.url_archive) != source.url_archive
+        ):
+            from engine.render_queue import refresh_source
+
+            refresh_source(source.pk)
 
         stats["checked"] += 1
         stats[status] = stats.get(status, 0) + 1

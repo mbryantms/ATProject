@@ -2,6 +2,8 @@
 
 This guide walks through deploying ATProject to **Neon** (serverless PostgreSQL) and **Railway** (application hosting with Redis and Celery workers).
 
+Before deploying migrations 0046–0049, follow the [research publishing release checklist](RESEARCH-PUBLISHING.md). It covers archive storage, permission changes, migration ownership, readiness and recovery.
+
 ## Architecture Overview
 
 ```
