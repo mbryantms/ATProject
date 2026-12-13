@@ -124,6 +124,23 @@ async function run() {
       }
       if (process.argv[2]) {
         assert.equal(await p.locator('.article-abstract').isVisible(), true);
+        const entry = p.locator('#ref-survey');
+        const copy = entry.locator('.copy-citation-button');
+        if (!touch) await copy.hover();
+        else await copy.focus();
+        const returns = entry.locator('.return-citation');
+        assert.equal(await returns.count(), 1);
+        // The entry has a hanging indent. Check the text rectangle, since
+        // the anchor itself can be outside the button while its glyphs overlap.
+        assert.ok(
+          await returns.first().evaluate((anchor) => {
+            const range = document.createRange();
+            range.selectNodeContents(anchor);
+            const text = range.getBoundingClientRect();
+            const box = anchor.getBoundingClientRect();
+            return text.left >= box.left - 1 && text.right <= box.right + 1;
+          }),
+        );
         const nav = p.locator('.article-contents');
         assert.ok(await nav.getByText('Contents', { exact: true }).isVisible());
         assert.equal(
