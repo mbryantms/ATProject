@@ -321,6 +321,35 @@ class PublishingTests(TestCase):
         self.assertTrue(default_storage.exists(old))
         self.assertFalse(item.is_public)
 
+    def test_archive_copy_verifies_unhashed_legacy_file(self):
+        import hashlib
+        from io import StringIO
+
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        original = b"<p>Preserve this source</p>"
+        old = default_storage.save("sources/unhashed.html", ContentFile(original))
+        item = SourceFile.objects.create(source=self.source, file=old)
+        records = SourceFile.objects.filter(pk=item.pk)
+        records.update(size=0, sha256="0" * 64)
+        with self.assertRaises(CommandError):
+            call_command(
+                "move_research_files", id=item.pk, apply=True, stdout=StringIO()
+            )
+        self.assertEqual(records.get().file.name, old)
+        records.update(sha256="")
+        call_command("move_research_files", id=item.pk, stdout=StringIO())
+        self.assertEqual(records.get().sha256, "")
+        call_command("move_research_files", id=item.pk, apply=True, stdout=StringIO())
+        item.refresh_from_db()
+        self.assertEqual(item.sha256, hashlib.sha256(original).hexdigest())
+        self.assertEqual(item.size, len(original))
+        self.assertTrue(item.file.name.startswith("research/"))
+        self.assertTrue(default_storage.exists(old))
+
     @patch(
         "engine.bibliography.link_checker.check_url", return_value={"status": "broken"}
     )

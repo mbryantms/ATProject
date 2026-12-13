@@ -26,25 +26,41 @@ class Command(BaseCommand):
             files = files.filter(pk=options["id"])
         for item in files.iterator():
             self.stdout.write(
-                f"File {item.pk} · {item.size} bytes · public={item.is_public}"
+                f"File {item.pk} · {item.size} bytes · public={item.is_public} · checksum recorded={bool(item.sha256)}"
             )
             if not options["apply"]:
                 continue
             old = item.file.name
             storage = item.file.storage
-            if not item.sha256:
-                raise CommandError(f"File {item.pk} has no recorded digest")
             target = f"research/import/{uuid4().hex}{PurePosixPath(old).suffix}"
+            # Migration 0042 imported some originals without a digest or size.
+            # Measure the original independently of the destination, and never
+            # replace a recorded checksum with an unexpected one.
             with item.file.open("rb") as source:
+                hasher = hashlib.sha256()
+                size = 0
+                for chunk in source.chunks():
+                    hasher.update(chunk)
+                    size += len(chunk)
+                digest = hasher.hexdigest()
+                if (
+                    not size
+                    or (item.size and item.size != size)
+                    or (item.sha256 and item.sha256 != digest)
+                ):
+                    raise CommandError(
+                        f"Missing or changed original for {item.pk}. No copy made."
+                    )
+                source.seek(0)
                 name = storage.save(target, source)
             with storage.open(name, "rb") as copy:
-                if hashlib.file_digest(copy, "sha256").hexdigest() != item.sha256:
+                if hashlib.file_digest(copy, "sha256").hexdigest() != digest:
                     raise CommandError(
                         f"Digest mismatch for {item.pk}. Original retained."
                     )
             if not SourceFile.objects.filter(
-                pk=item.pk, file=old, sha256=item.sha256
-            ).update(file=name):
+                pk=item.pk, file=old, sha256=item.sha256, size=item.size
+            ).update(file=name, sha256=digest, size=size):
                 raise CommandError(
                     f"File {item.pk} changed during copy. Inspect the unreferenced copy."
                 )

@@ -32,7 +32,7 @@ python manage.py regenerate_html_cache --pending
 python manage.py check --deploy --fail-level WARNING
 ```
 
-For an approved object use `python manage.py move_research_files --id 123 --apply` with its real ID. This copies and verifies the recorded SHA-256 before switching the row. The old object remains. Inventory old URLs and shared keys, check for direct links in pages, feeds and content, restrict access and purge CDN copies after verification. The command never deletes legacy objects. Withdrawing a database flag cannot revoke old public URLs or already downloaded files.
+For an approved object use `python manage.py move_research_files --id 123 --apply` with its real ID. The command checks the original against any recorded size and SHA-256, then reads back the copy to verify an exact match before switching the database pointer. For legacy files without a digest, it records the current original’s checksum and size after verification. This confirms the copy matches the original at migration time. It cannot establish the earlier integrity of an unhashed file. The old object remains. Inventory old URLs and shared keys, check for direct links in pages, feeds and content, restrict access and purge CDN copies after verification. The command never deletes legacy objects. Withdrawing a database flag cannot revoke old public URLs or already downloaded files.
 
 ## Verification and recovery
 
