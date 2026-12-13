@@ -857,59 +857,6 @@ class PostDetailView(SEOContextMixin, DetailView):
             < timezone.localdate(post.updated_at)
         )
 
-        # Get backlinks (posts that link to this post)
-        from engine.links.extractor import get_backlinks_for_post
-
-        backlinks = get_backlinks_for_post(post, published_only=True, public_only=True)
-
-        context["backlinks"] = list(backlinks)
-        context["backlinks_count"] = len(context["backlinks"])
-
-        similar_sims = (
-            PostSimilarity.objects.filter(
-                live_posts("target_post__"),
-                source_post=post,
-            )
-            .select_related("target_post", "target_post__series")
-            .prefetch_related("target_post__tags", "target_post__categories")
-            .order_by("-score", "-target_post__published_at")[:6]
-        )
-        similar_posts = []
-        for sim in similar_sims:
-            target = sim.target_post
-            target.similarity_score = sim.score
-            target.similarity_components = sim.components
-            similar_posts.append(target)
-        context["similar_posts"] = similar_posts
-        context["similar_posts_count"] = len(similar_posts)
-
-        # Get citation count for bibliography metadata and TOC
-        citations_count = post.citations.count()
-        context["citations_count"] = citations_count
-
-        if post.show_toc:
-            context["toc_nodes"] = post.get_render_toc(
-                backlinks_count=context["backlinks_count"],
-                similar_posts_count=context["similar_posts_count"],
-                citations_count=citations_count,
-            )
-        else:
-            context["toc_nodes"] = []
-
-        # Preserve the editorial tree and number only article sections. Keep
-        # supporting material in its own unnumbered group, in document order.
-        context["toc_sections"] = []
-        context["toc_supplements"] = []
-        for item in context["toc_nodes"]:
-            supplemental = not item["children"] and item["id"] in {
-                "references",
-                "footnotes",
-                "further-reading",
-                "backlinks-section",
-                "similar-posts-section",
-            }
-            context["toc_supplements" if supplemental else "toc_sections"].append(item)
-
         # Series prev/next navigation
         if post.series:
             user = self.request.user
@@ -943,6 +890,70 @@ class PostDetailView(SEOContextMixin, DetailView):
                     if current_idx < len(sibling_list) - 1
                     else None
                 )
+
+        # Get backlinks (posts that link to this post)
+        from engine.links.extractor import get_backlinks_for_post
+
+        backlinks = get_backlinks_for_post(post, published_only=True, public_only=True)
+
+        context["backlinks"] = list(backlinks)
+        context["backlinks_count"] = len(context["backlinks"])
+
+        # Keep incoming links as evidence, even when one is also a series
+        # neighbor. Exclude both groups before limiting recommendations.
+        shown = {post.pk, *(link.source_post_id for link in context["backlinks"])}
+        for key in ("series_prev", "series_next"):
+            if neighbor := context.get(key):
+                shown.add(neighbor.pk)
+
+        similar_sims = (
+            PostSimilarity.objects.filter(
+                live_posts("target_post__"),
+                source_post=post,
+            )
+            .exclude(target_post_id__in=shown)
+            .select_related("target_post")
+            .order_by("-score", "-target_post__published_at")[:6]
+        )
+        similar_posts = []
+        for sim in similar_sims:
+            target = sim.target_post
+            target.similarity_score = sim.score
+            target.similarity_components = sim.components
+            similar_posts.append(target)
+        context["similar_posts"] = similar_posts
+        context["similar_posts_count"] = len(similar_posts)
+
+        # Get citation count for bibliography metadata and TOC
+        citations_count = post.citations.count()
+        context["citations_count"] = citations_count
+
+        if post.show_toc:
+            context["toc_nodes"] = post.get_render_toc(
+                include_series=bool(
+                    context.get("series_prev") or context.get("series_next")
+                ),
+                backlinks_count=context["backlinks_count"],
+                similar_posts_count=context["similar_posts_count"],
+                citations_count=citations_count,
+            )
+        else:
+            context["toc_nodes"] = []
+
+        # Preserve the editorial tree and number only article sections. Keep
+        # supporting material in its own unnumbered group, in document order.
+        context["toc_sections"] = []
+        context["toc_supplements"] = []
+        for item in context["toc_nodes"]:
+            supplemental = not item["children"] and item["id"] in {
+                "references",
+                "footnotes",
+                "further-reading",
+                "series",
+                "backlinks-section",
+                "similar-posts-section",
+            }
+            context["toc_supplements" if supplemental else "toc_sections"].append(item)
 
         # --- SEO context ---
         settings = SiteSettings.load()

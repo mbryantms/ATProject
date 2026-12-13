@@ -1,0 +1,5 @@
+<a href="{{ article.get_absolute_url }}">
+  <span>{{ article.title }}</span>
+  {% if article.published_at %}<time datetime="{{ article.published_at|date:'Y-m-d' }}">{{ article.published_at|date:"j M Y" }}</time>{% endif %}
+  <span aria-hidden="true">→</span>
+</a>

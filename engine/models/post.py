@@ -711,6 +711,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     def get_render_toc(
         self,
         *,
+        include_series: bool = False,
         backlinks_count: int = 0,
         similar_posts_count: int = 0,
         citations_count: int = 0,
@@ -757,27 +758,21 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
                 }
             )
 
-        if backlinks_count > 0:
-            extras.append(
-                {
-                    "level": 1,
-                    "id": "backlinks-section",
-                    "title": "Backlinks",
-                    "title_html": "Backlinks",
-                    "children": [],
-                }
-            )
-
-        if similar_posts_count > 0:
-            extras.append(
-                {
-                    "level": 1,
-                    "id": "similar-posts-section",
-                    "title": "Similar Links",
-                    "title_html": "Similar Links",
-                    "children": [],
-                }
-            )
+        for visible, target, title in (
+            (include_series, "series", "Series"),
+            (backlinks_count, "backlinks-section", "Links to this article"),
+            (similar_posts_count, "similar-posts-section", "Related reading"),
+        ):
+            if visible and not contains(tree, target):
+                extras.append(
+                    {
+                        "level": 1,
+                        "id": target,
+                        "title": title,
+                        "title_html": title,
+                        "children": [],
+                    }
+                )
 
         return tree + extras
 

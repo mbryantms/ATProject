@@ -9,8 +9,7 @@
   .page-staff-bar,
   .toc-container,
   .similar-posts,
-  #similar-posts-section,
-  .backlinks-section {
+  .article-ending {
     display: none !important;
   }
 
@@ -117,8 +116,7 @@
   .reading-progress,
   .return-citation,
   .article-contents,
-  #TOC,
-  #backlinks-section {
+  #TOC {
     display: none !important;
   }
   thead {
