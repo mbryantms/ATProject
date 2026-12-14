@@ -11,7 +11,14 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from engine.models import Post, Source
+from engine.models import (
+    Asset,
+    AssetMetadata,
+    AssetRendition,
+    Post,
+    PostSimilarity,
+    Source,
+)
 
 
 @skipUnless(
@@ -19,6 +26,7 @@ from engine.models import Post, Source
     "Run after building Studio and installing Chromium",
 )
 @override_settings(
+    MEDIA_URL="/media/",
     SESSION_COOKIE_SECURE=False,
     CSRF_COOKIE_SECURE=False,
     SECURE_SSL_REDIRECT=False,
@@ -45,6 +53,54 @@ class AdminBrowserTests(StaticLiveServerTestCase):
             title="Survey of the river",
             authors=[{"family": "Rivera"}],
             issued_date={"date-parts": [[2025]]},
+        )
+        related = Post.objects.create(
+            author=user,
+            title="Related study of historical river crossings and transportation routes",
+            slug="related-river",
+        )
+        PostSimilarity.objects.create(
+            source_post=post,
+            target_post=related,
+            score=1.0272,
+            components={
+                "content": 0.1234,
+                "series": 1.0,
+                "backlink": 0.4,
+                "citation": 0.0,
+                "category": 1.0,
+                "recency": 0.54,
+            },
+        )
+        asset = Asset.objects.bulk_create(
+            [
+                Asset(
+                    title="Waterfront map",
+                    key="img-waterfront-map",
+                    asset_type="image",
+                    file="assets/large.png",
+                    status="ready",
+                    width=3200,
+                    height=2400,
+                )
+            ]
+        )[0]
+        AssetMetadata.objects.create(
+            asset=asset, camera_model="Model A", average_color="#c0b090"
+        )
+        AssetRendition.objects.bulk_create(
+            [
+                AssetRendition(
+                    asset=asset,
+                    file=f"assets/{width}.webp",
+                    format="webp",
+                    width=width,
+                    height=width * 3 // 4,
+                    file_size=width * 100,
+                    status="completed",
+                )
+                for width in (400, 2400)
+            ]
         )
         self.client.force_login(user)
         try:

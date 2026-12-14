@@ -220,6 +220,88 @@ body .inline-group .module {
 body .inline-group .tabular table {
   min-width: 100%;
 }
+/* These read-only relations already have a named link. Django's absolute
+   object caption repeats an ID pair and can cover that link when it wraps. */
+:is(#similar_outgoing-group, #incoming_links-group)
+  .tabular
+  :is(.original, td.delete, th:last-child) {
+  display: none;
+}
+:is(#similar_outgoing-group, #incoming_links-group) .tabular tr.has_original td {
+  padding: 11px 10px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+:is(#similar_outgoing-group, #incoming_links-group) .tabular td p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+#similar_outgoing-group .field-target_post_link {
+  width: 28%;
+}
+#similar_outgoing-group .field-score p {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#similar_outgoing-group td.field-components_display code {
+  font-size: 12px;
+  color: var(--body-quiet-color);
+  white-space: normal;
+}
+#similar_outgoing-group :is(.field-computed_at, .column-computed_at) {
+  width: 18%;
+}
+:is(#similar_outgoing-group, #incoming_links-group) {
+  container: research-table / inline-size;
+}
+@container research-table (max-width: 660px) {
+  .studio-shell
+    :is(#similar_outgoing-group, #incoming_links-group)
+    .tabular
+    :is(table, tbody) {
+    display: block;
+    width: 100%;
+  }
+  .studio-shell :is(#similar_outgoing-group, #incoming_links-group) .tabular thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .studio-shell :is(#similar_outgoing-group, #incoming_links-group) tr.has_original {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 6px 12px;
+    padding: 12px;
+    border-bottom: 1px solid var(--hairline-color);
+  }
+  .studio-shell
+    :is(#similar_outgoing-group, #incoming_links-group)
+    .tabular
+    tr.has_original
+    td {
+    padding: 0;
+    border: none;
+    width: auto;
+  }
+  .studio-shell
+    :is(#similar_outgoing-group, #incoming_links-group)
+    td:nth-child(n + 4) {
+    grid-column: 1/-1;
+  }
+  .studio-shell
+    :is(#similar_outgoing-group, #incoming_links-group)
+    td[data-column]:not(:nth-child(2))::before {
+    content: attr(data-column);
+    display: block;
+    font: 500 11px/1.45 var(--font-family-primary);
+    color: var(--body-quiet-color);
+  }
+}
 body .submit-row {
   padding: 10px;
   background: var(--darkened-bg);
@@ -1077,8 +1159,57 @@ body .atp-card-main .atp-card-key {
   margin: 4px 0;
 }
 body .atp-card-actions {
-  gap: 5px;
+  align-items: center;
+  gap: 6px;
   margin-top: 9px;
+}
+body .atp-asset-drawer .atp-card-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font: 550 12px/16px var(--font-family-primary);
+  text-align: center;
+  white-space: nowrap;
+}
+body .atp-asset-drawer .atp-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  line-height: 14px;
+}
+body .atp-asset-drawer .atp-card-badges {
+  gap: 4px;
+}
+body .atp-asset-drawer .atp-card-thumb {
+  box-sizing: border-box;
+  border-radius: 5px;
+}
+@media (pointer: coarse) {
+  body .atp-asset-drawer .atp-card-btn {
+    min-height: 40px;
+  }
+}
+@media (max-width: 520px) {
+  body .atp-asset-drawer .atp-card-thumb {
+    width: 52px;
+    height: 52px;
+    flex-basis: 52px;
+  }
+  body .atp-card-main .atp-card-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body .atp-card-main .atp-card-actions:has(> :nth-child(3):last-child) {
+    grid-template-columns: auto auto auto;
+  }
+  body .atp-card-main .atp-card-actions .atp-card-btn {
+    padding: 0 3px;
+    white-space: normal;
+  }
 }
 body .atp-card-thumb {
   width: 78px;

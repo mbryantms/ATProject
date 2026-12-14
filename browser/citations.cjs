@@ -506,6 +506,12 @@ async function run() {
             await widget.locator('#section-outline a').count(),
             await nav.locator('a').count(),
           );
+          assert.equal(
+            await widget
+              .locator('#section-outline')
+              .evaluate((el) => getComputedStyle(el, '::-webkit-scrollbar').width),
+            '6px',
+          );
           await widget.locator('#section-outline a[aria-current]').press('Escape');
           assert.equal(
             await widget.locator('button').getAttribute('aria-expanded'),
