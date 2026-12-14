@@ -186,10 +186,30 @@ a.citation:visited {
   text-decoration: underline;
 }
 
+/* Move the whole key to the next line before breaking a long identifier. */
+.library-entry a:has(> .library-key) {
+  display: inline-block;
+  width: max-content;
+  max-width: 100%;
+  text-indent: 0;
+  background-image: none;
+  color: var(--AT-citation-color);
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 0.17em;
+}
+.library-entry a:has(> .library-key):is(:hover, :focus-visible) {
+  color: var(--AT-citation-hover-color);
+  text-decoration-style: solid;
+}
 .library-entry .library-key {
   font-size: 0.8em;
-  opacity: 0.7;
-  margin-left: 0.3em;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  hyphens: none;
+  text-shadow: none;
 }
 .library-cited-in {
   text-indent: 0;
@@ -405,4 +425,39 @@ a.citation:focus-visible {
   text-decoration: underline;
   text-decoration-skip-ink: none;
   text-underline-offset: 0.17em;
+}
+
+/* Keep each PDF and download action together, clear of the hanging indent. */
+.reference-pdf {
+  display: inline-flex;
+  align-items: center;
+  text-indent: 0;
+  vertical-align: middle;
+  gap: 0.15em;
+}
+.markdownBody a.reference-download {
+  display: inline-grid;
+  place-items: center;
+  width: max(24px, 1.4em);
+  height: max(24px, 1.4em);
+  color: var(--AT-citation-color);
+  text-decoration: none;
+  background-image: none;
+}
+.markdownBody a.reference-download:is(:hover, :focus-visible) {
+  color: var(--AT-citation-hover-color);
+}
+.reference-download svg {
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media print {
+  .reference-pdf .reference-download {
+    display: none;
+  }
 }

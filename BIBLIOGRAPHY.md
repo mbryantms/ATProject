@@ -281,7 +281,7 @@ Each Source can hold **multiple archived files** (`SourceFile` rows, `source.fil
 
 - **kind** — auto-detected from the extension (pdf / doc / html)
 - **label** — optional role note ("Preprint", "Supplement")
-- **is_public** — whether a link renders in bibliographies (note: media storage itself is public; this only gates rendering)
+- **is_public** — whether the file may be shared with readers. The app checks current permissions on every preview and download, including links in cached references.
 - **provenance** — manual upload vs. Zotero attachment
 - **sha256 / size / original_filename** — captured automatically on save
 - **extracted_text** — full text pulled asynchronously for search indexing
@@ -296,7 +296,7 @@ Uploading, replacing, deleting, or toggling visibility on a file automatically q
 
 **Future formats** (accepted-list candidates, in rough priority order): EPUB, TXT/MD, RTF, JATS XML (`.xml`/`.nxml` — PubMed Central full text), LaTeX source bundles (`.tex`/`.tar.gz`), ODT, PPTX, DjVu, PostScript, MHTML/WARC web archives.
 
-Files are stored in Cloudflare R2 under the `sources/YYYY/MM/` path via the existing django-storages backend.
+New files use the private Cloudflare R2 research bucket. Legacy objects remain in their existing storage. Readers use the Django file URL for both.
 
 ### File Links in Bibliography
 
@@ -305,10 +305,12 @@ Every **public** file on a cited source renders as a type-labeled link after the
 ```html
 <li id="ref-smith2024" class="reference-entry">
   <span class="reference-text">Smith, J. (2024). Climate Change...</span>
-  <a href="/media/sources/2024/01/paper.pdf" class="reference-file-link">[PDF]</a>
-  <a href="/media/sources/2024/01/manuscript.docx" class="reference-file-link">[DOC]</a>
+  <a href="/library/files/1.pdf" class="reference-file-link">[PDF]</a>
+  <a href="/library/files/2.docx" class="reference-file-link">[DOC]</a>
 </li>
 ```
+
+The PDF link opens a new tab and requests an inline preview. Browser preferences can still trigger a download. The adjacent download icon requests `?download=1` and shows the recorded size when available. Other formats and mismatched PDF signatures are served as attachments.
 
 ### File Deduplication
 

@@ -74,6 +74,49 @@ class PublishingTests(TestCase):
         self.assertFalse(search_sources("forbiddenphrase"))
         self.assertEqual(self.client.get(f.get_absolute_url()).status_code, 404)
 
+    def test_pdf_preview_and_explicit_download_check_current_rights(self):
+        data = b"%PDF-1.7\npreview test\n%%EOF"
+        archive = SourceFile.objects.create(
+            source=self.source,
+            file=SimpleUploadedFile("river.pdf", data),
+            is_public=True,
+        )
+        url = archive.get_absolute_url()
+        for suffix, disposition, mime in (
+            ("", "inline", "application/pdf"),
+            ("?download=1", "attachment", "application/octet-stream"),
+        ):
+            response = self.client.get(url + suffix)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], mime)
+            self.assertEqual(
+                response["Content-Disposition"], f'{disposition}; filename="river.pdf"'
+            )
+            self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(response["Cache-Control"], "private, no-store")
+            self.assertEqual(response["X-Robots-Tag"], "noindex")
+            self.assertEqual(int(response["Content-Length"]), len(data))
+            self.assertEqual(b"".join(response.streaming_content), data)
+        archive.is_public = False
+        archive.save()
+        for suffix in ("", "?download=1"):
+            self.assertEqual(self.client.get(url + suffix).status_code, 404)
+
+    def test_mislabeled_legacy_file_is_never_previewed(self):
+        archive = SourceFile.objects.create(
+            source=self.source,
+            file=SimpleUploadedFile("old.html", b"<p>Archived page</p>"),
+            is_public=True,
+        )
+        SourceFile.objects.filter(pk=archive.pk).update(
+            original_filename="old.pdf", kind="pdf"
+        )
+        archive.refresh_from_db()
+        response = self.client.get(archive.get_absolute_url())
+        self.assertIn("attachment", response["Content-Disposition"])
+        self.assertEqual(response["Content-Type"], "application/octet-stream")
+        self.assertEqual(b"".join(response.streaming_content), b"<p>Archived page</p>")
+
     def test_same_filename_replacement_drops_stale_text(self):
         f = SourceFile.objects.create(
             source=self.source,
@@ -374,12 +417,17 @@ class PublishingTests(TestCase):
         author = get_user_model().objects.create(
             username="ada", first_name="Ada", last_name="Smith"
         )
-        Source.objects.create(
+        survey = Source.objects.create(
             title="City Survey Records",
             citation_key="survey",
             source_type="book",
             authors=[{"family": "Smith", "given": "M."}],
             issued_date={"date-parts": [[2024]]},
+        )
+        SourceFile.objects.create(
+            source=survey,
+            file=SimpleUploadedFile("survey.pdf", b"%PDF-1.7\nfixture"),
+            is_public=True,
         )
         article = Post.objects.create(
             title="Where the old waterfront went",

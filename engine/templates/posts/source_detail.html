@@ -8,7 +8,10 @@
   {% if source.doi %}<a href="https://doi.org/{{ source.doi|urlencode }}">DOI {{ source.doi }}</a>{% endif %}
   {% if source.url %}<a href="{{ source.url }}">Original</a>{% endif %}
   {% if source.url_archive %}<a href="{{ source.url_archive }}">Archived copy</a>{% endif %}
-  {% for file in files %}<a href="{{ file.get_absolute_url }}">{{ file.label|default:file.kind }}</a> {% endfor %}
+  {% for file in files %}
+    <a class="reference-file-link" href="{{ file.get_absolute_url }}" data-file-size="{{ file.size|filesizeformat }}"
+       {% if file.kind == 'pdf' %} target="_blank" rel="noopener"{% endif %}>{% if file.label %}{{ file.label }}{% else %}{{ file.kind|upper }}{% endif %}</a>
+  {% endfor %}
   <h2>Cited in</h2>
   <ul>{% for c in citations %}<li><a href="{{ c.post.get_absolute_url }}#ref-{{ source.citation_key }}">{{ c.post.title }}</a>{% for link in c.links %} <a href="{{ link }}" aria-label="Citation {{ forloop.counter }} in {{ c.post.title }}">↩{{ forloop.counter }}</a>{% endfor %}{% if c.annotation %} — {{ c.annotation }}{% endif %}</li>{% endfor %}</ul>
 </div>

@@ -59,7 +59,7 @@
             <a href="{% url 'source-detail' source.citation_key %}"><code class="library-key">@{{ source.citation_key }}</code></a>
           </span>
           {% for file in source.public_files %}
-            <a href="{{ file.get_absolute_url }}" class="reference-file-link" target="_blank" rel="noopener">[{{ file.kind|upper }}]</a>
+            <a href="{{ file.get_absolute_url }}" class="reference-file-link" data-file-size="{{ file.size|filesizeformat }}" target="_blank" rel="noopener">[{{ file.kind|upper }}]</a>
           {% endfor %}
           {% if source.public_citations %}
             <div class="library-cited-in">

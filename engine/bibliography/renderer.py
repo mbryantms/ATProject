@@ -8,6 +8,8 @@ from formatted citation data (produced by the formatter/citeproc-js).
 import html
 import re
 
+from django.template.defaultfilters import filesizeformat
+
 # Citation HTML (inline clusters and bibliography entries) is produced by the
 # formatter *after* the markdown pipeline's nh3 pass (sanitize_html is the first
 # postprocessor; citation_renderer runs much later), so it never passes through
@@ -168,9 +170,24 @@ def _file_link_label(file_url: str) -> str:
     return _FILE_LINK_LABELS.get(ext, "FILE")
 
 
+def _file_links(files: list[str | tuple[str, int]]) -> str:
+    links = []
+    for item in files:
+        url, size = (item, 0) if isinstance(item, str) else item
+        label = _file_link_label(url)
+        size_attr = (
+            f' data-file-size="{html.escape(filesizeformat(size))}"' if size else ""
+        )
+        links.append(
+            f' <a href="{html.escape(url)}" class="reference-file-link"{size_attr} '
+            f'target="_blank" rel="noopener">[{label}]</a>'
+        )
+    return "".join(links)
+
+
 def render_bibliography_section(
     entries: list[tuple[str, str]],
-    source_files: dict[str, list[str]] | None = None,
+    source_files: dict[str, list[str | tuple[str, int]]] | None = None,
     citation_format: str = "author-date",
     annotations: dict[str, str] | None = None,
 ) -> str:
@@ -180,7 +197,7 @@ def render_bibliography_section(
     Args:
         entries: List of (citation_key, formatted_html) tuples, already sorted
             by the citation formatter according to the active style.
-        source_files: Optional dict mapping citation_key -> list of file URLs
+        source_files: Optional dict mapping citation_key -> file URLs or (URL, size) pairs
             for archived-file links, each labeled by type ([PDF], [DOC], ...).
         citation_format: CSL citation-format category (``"numeric"``,
             ``"author-date"``, ``"author"``, or ``"note"``).
@@ -226,14 +243,7 @@ def render_bibliography_section(
                 f'<span class="reference-ordinal-number">{idx}.</span></a>'
             )
 
-        file_link = ""
-        for raw_url in source_files.get(key, []):
-            file_url = html.escape(raw_url)
-            label = _file_link_label(raw_url)
-            file_link += (
-                f' <a href="{file_url}" class="reference-file-link" '
-                f'target="_blank" rel="noopener">[{label}]</a>'
-            )
+        file_link = _file_links(source_files.get(key, []))
         annotation_html = ""
         if key in annotations:
             annotation_html = (
@@ -320,7 +330,7 @@ def _format_source_entry(source) -> str:
 
 def render_further_reading_section(
     entries,
-    source_files: dict[str, list[str]] | None = None,
+    source_files: dict[str, list[str | tuple[str, int]]] | None = None,
 ) -> str:
     """
     Render the curated Further Reading section.
@@ -329,7 +339,7 @@ def render_further_reading_section(
         entries: Iterable of PostFurtherReading rows (with .source and .note),
             already ordered by position.
         source_files: Optional dict mapping citation_key -> list of public
-            file URLs, as produced for the bibliography.
+            file URLs or (URL, size) pairs, as produced for the bibliography.
 
     Returns:
         Section HTML, or empty string when there are no entries.
@@ -344,15 +354,7 @@ def render_further_reading_section(
         source = entry.source
         escaped_key = html.escape(source.citation_key)
 
-        file_link = ""
-        for raw_url in source_files.get(source.citation_key, []):
-            file_url = html.escape(raw_url)
-            label = _file_link_label(raw_url)
-            file_link += (
-                f' <a href="{file_url}" class="reference-file-link" '
-                f'target="_blank" rel="noopener">[{label}]</a>'
-            )
-
+        file_link = _file_links(source_files.get(source.citation_key, []))
         note_html = ""
         if entry.note:
             note_html = (

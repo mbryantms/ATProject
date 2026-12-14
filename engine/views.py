@@ -1256,12 +1256,22 @@ def source_download(request, pk, extension):
     item = get_object_or_404(files, pk=pk)
     if not item.file or item.extension != extension:
         raise Http404
-    response = FileResponse(
-        item.file.open("rb"),
-        as_attachment=True,
-        filename=item.original_filename,
-        content_type="application/octet-stream",
+    stream = item.file.open("rb")
+    # Older archives predate upload validation. Check the actual stream and
+    # rewind it before FileResponse calculates Content-Length and streams it.
+    preview = (
+        extension == "pdf" and item.kind == "pdf" and request.GET.get("download") != "1"
     )
+    if preview:
+        preview = stream.read(5) == b"%PDF-"
+        stream.seek(0)
+    response = FileResponse(
+        stream,
+        as_attachment=not preview,
+        filename=item.original_filename,
+        content_type="application/pdf" if preview else "application/octet-stream",
+    )
+    response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, no-store"
     response["X-Robots-Tag"] = "noindex"
     return response

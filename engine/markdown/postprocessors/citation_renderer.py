@@ -234,9 +234,11 @@ def citation_renderer(html: str, context: dict) -> str:
     return html
 
 
-def _public_file_urls(sources: dict, resolved_keys: list[str]) -> dict[str, list[str]]:
+def _public_file_urls(
+    sources: dict, resolved_keys: list[str]
+) -> dict[str, list[tuple[str, int]]]:
     """
-    Map citation_key -> ordered URLs of public archived files, for the
+    Map citation_key -> ordered URLs and sizes of public archived files, for the
     type-labeled file links in the bibliography. One batched query; PDFs
     sort first so the most readable format leads.
     """
@@ -251,13 +253,13 @@ def _public_file_urls(sources: dict, resolved_keys: list[str]) -> dict[str, list
     ).exclude(file=""):
         grouped.setdefault(source_file.source_id, []).append(source_file)
 
-    source_files: dict[str, list[str]] = {}
+    source_files: dict[str, list[tuple[str, int]]] = {}
     for source_id, files in grouped.items():
         files.sort(key=lambda f: (f.kind != "pdf", f.created_at))
         urls = []
         for source_file in files:
             try:
-                urls.append(source_file.get_absolute_url())
+                urls.append((source_file.get_absolute_url(), source_file.size))
             except ValueError:
                 pass
         if urls:
