@@ -52,13 +52,13 @@ NOT_CLASS = "dropcap-not"
 
 # Containers whose paragraphs never receive the automatic opening dropcap.
 _SKIP_TAGS = {"blockquote", "figure", "li", "table", "aside", "nav", "header", "footer"}
+_NOTE_CLASSES = {"sidenote", "marginnote"}
 _SKIP_CLASSES = {
     "footnotes",
     "page-abstract",
     "admonition",
     "epigraph",
-    "sidenote",
-    "marginnote",
+    *_NOTE_CLASSES,
 }
 # Elements that, when met before any text, mean "this paragraph does not
 # open with a letter".
@@ -95,6 +95,8 @@ def _add_classes(tag: Tag, *new: str) -> None:
 
 
 def _in_skipped_container(p: Tag) -> bool:
+    if _NOTE_CLASSES.intersection(_classes(p)):
+        return True
     for parent in p.parents:
         if not isinstance(parent, Tag):
             continue
@@ -112,6 +114,12 @@ def _in_dropcap_not(p: Tag) -> bool:
     )
 
 
+def _in_note(tag: Tag) -> bool:
+    return bool(_NOTE_CLASSES.intersection(_classes(tag))) or any(
+        _NOTE_CLASSES.intersection(_classes(parent)) for parent in tag.parents
+    )
+
+
 def _first_text_node(p: Tag) -> NavigableString | None:
     """The first non-blank text node of ``p``, or ``None`` if something
     that is not a letter (an image, math, code…) comes first."""
@@ -120,12 +128,14 @@ def _first_text_node(p: Tag) -> NavigableString | None:
             if node.name in _BLOCKING_TAGS or _BLOCKING_CLASSES.intersection(
                 _classes(node)
             ):
-                return None
+                if not _in_note(node):
+                    return None
             continue
         if isinstance(node, NavigableString):
             if type(node) is not NavigableString:  # comments, CDATA…
                 continue
-            if str(node).strip():
+            # An inline margin note can precede the actual opening text.
+            if str(node).strip() and not _in_note(node.parent):
                 return node
     return None
 
@@ -216,7 +226,7 @@ def _process_explicit_blocks(soup) -> None:
             continue
 
         p = _first_paragraph_child(div)
-        if p is None:
+        if p is None or _in_note(p):
             # Nothing to decorate; drop the request but keep the block.
             _set_classes(div, remaining)
             continue

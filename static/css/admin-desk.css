@@ -1477,3 +1477,39 @@ body .submit-row [name='_continue'].default {
 .desk-autosave {
   overflow-wrap: anywhere;
 }
+
+/* Markdown helper shares the public icon assets and the admin theme. */
+body .mdh-columns .mdh-icon {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1.5rem;
+}
+body .mdh-icon .icon-specimen {
+  color: var(--body-fg);
+  font: 550 14px/1.4 var(--font-family-primary);
+  --link-icon-size: 1em;
+  --link-icon-opacity: 1;
+  --link-icon-offset-x: 0.5em;
+}
+body .mdh-icon .mdh-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+body .mdh-icon .mdh-syntax[data-link-icon-type*='svg']::after {
+  filter: var(--studio-icon-filter, none);
+}
+html[data-theme='dark'] .mdh-icon {
+  --studio-icon-filter: invert(1);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme='auto'] .mdh-icon {
+    --studio-icon-filter: invert(1);
+  }
+}
+@media (max-width: 767px) {
+  body .mdh-columns .mdh-icon {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

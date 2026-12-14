@@ -12,6 +12,7 @@
  * scripts or styles — all classes live in admin-post.css.
  */
 
+import { iconItems, iconTopic, insertIcon, selectedLink } from './link-icons.js';
 import { snippet } from '@codemirror/autocomplete';
 
 function flatten(sections) {
@@ -96,6 +97,7 @@ export function mountCheatsheetPalette(view, sections) {
   select.setAttribute('aria-label', 'Markdown topic');
   let topic = '';
   const labels = ['', ...new Set(items.map((item) => item.section))];
+  labels.splice(labels.indexOf('Links') + 1, 0, iconTopic);
   for (const label of labels) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -108,6 +110,10 @@ export function mountCheatsheetPalette(view, sections) {
   select.onchange = () => chooseTopic(select.value);
   function chooseTopic(value) {
     topic = value;
+    input.placeholder =
+      topic === iconTopic
+        ? 'Find an icon by name, domain or file extension'
+        : 'Search Markdown syntax and link icons';
     select.value = value;
     render(input.value);
     list.scrollTop = 0;
@@ -133,8 +139,36 @@ export function mountCheatsheetPalette(view, sections) {
   function render(query) {
     const q = query.trim().toLowerCase();
     const terms = q ? q.split(/\s+/) : [];
-    const matches = items.filter((it) => terms.every((t) => it.haystack.includes(t)));
-    const inTopic = (label) => matches.filter((it) => !label || it.section === label);
+    const editing = !!selectedLink(view.state);
+    const choices = editing
+      ? [
+          {
+            section: iconTopic,
+            key: 'auto',
+            syntax: 'Automatic',
+            desc: 'Match the URL',
+            insert: true,
+            haystack: 'automatic reset',
+          },
+          {
+            section: iconTopic,
+            key: 'off',
+            syntax: 'No icon',
+            desc: 'Suppress the icon',
+            insert: true,
+            haystack: 'off hide suppress no icon',
+          },
+        ]
+      : [];
+    const candidates = [...items, ...choices, ...iconItems];
+    const matches = candidates.filter((it) =>
+      terms.every((t) => it.haystack.includes(t)),
+    );
+    const showIcons = topic === iconTopic || q.length > 0;
+    const inTopic = (label) =>
+      matches.filter((it) =>
+        label ? it.section === label : showIcons || it.section !== iconTopic,
+      );
     filtered = inTopic(topic);
     count.textContent = ' · ' + filtered.length;
     Array.from(topics.children).forEach((b, i) => {
@@ -159,7 +193,11 @@ export function mountCheatsheetPalette(view, sections) {
       if (it.section !== lastSection) {
         const head = document.createElement('li');
         head.className = 'mdh-section';
-        head.textContent = it.section;
+        head.textContent = it.key
+          ? editing
+            ? 'Apply to the current link'
+            : 'Insert a link with an icon'
+          : it.section;
         head.setAttribute('aria-hidden', 'true');
         list.appendChild(head);
         lastSection = it.section;
@@ -177,6 +215,17 @@ export function mountCheatsheetPalette(view, sections) {
         (it.insert
           ? '<span class="mdh-insert-tag">insert</span>'
           : '<span class="mdh-insert-tag mdh-insert-tag--info">reference</span>');
+      if (it.key) {
+        li.classList.add('mdh-icon');
+        const specimen = li.querySelector('.mdh-syntax');
+        specimen.classList.add('icon-specimen');
+        if (it.insert !== true) {
+          specimen.dataset.linkIcon = it.key;
+          specimen.dataset.linkIconType = it.key === 'EPUB' ? 'text,sans,quad' : 'svg';
+        }
+        li.querySelector('.mdh-insert-tag').textContent = editing ? 'apply' : 'insert';
+        li.title = it.desc;
+      }
       li.addEventListener('mousemove', () => setActive(idx));
       li.addEventListener('click', () => choose(idx));
       list.appendChild(li);
@@ -217,7 +266,8 @@ export function mountCheatsheetPalette(view, sections) {
   function choose(idx) {
     const it = filtered[idx];
     if (!it?.insert) return;
-    if (it.insert) {
+    if (it.key) insertIcon(view, it.key);
+    else if (it.insert) {
       // Collapse to the selection end so we never clobber selected text,
       // then let snippet() lay in the template + tab-stops.
       const at = view.state.selection.main.to;
@@ -230,10 +280,8 @@ export function mountCheatsheetPalette(view, sections) {
   function open() {
     if (overlay.open || document.querySelector('dialog[open]')) return;
     overlay.showModal();
-    topic = select.value = '';
     input.value = '';
-    render('');
-    input.focus();
+    chooseTopic(selectedLink(view.state) ? iconTopic : '');
   }
 
   function close() {
@@ -282,12 +330,19 @@ export function mountCheatsheetPalette(view, sections) {
 
   // Global shortcut: Ctrl/Cmd-/. Bound at document level so it works from the
   // editor or anywhere on the change form.
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === '/') {
-      e.preventDefault();
-      toggle();
-    }
-  });
+  // Capture before CodeMirror's default toggle-comment shortcut edits the document.
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '/' && !e.altKey && !e.repeat) {
+        if (!overlay.open && document.querySelector('dialog[open]')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggle();
+      }
+    },
+    true,
+  );
 
   const api = { open, close, toggle };
   window.__atpMarkdownHelper = api;

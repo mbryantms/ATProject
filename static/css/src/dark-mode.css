@@ -611,12 +611,12 @@ html[data-theme='dark'] .inline-icon::before {
 /*  Link icons (SVG icons after links like backlinks, similar posts, etc.)
     These use ::after pseudo-element with background-image.
  */
-html[data-theme='dark'] a[data-link-icon-type*='svg']::after {
+html[data-theme='dark'] :is(a, .icon-specimen)[data-link-icon-type*='svg']::after {
   filter: invert(1);
 }
 
 @media (prefers-color-scheme: dark) {
-  html[data-theme='auto'] a[data-link-icon-type*='svg']::after {
+  html[data-theme='auto'] :is(a, .icon-specimen)[data-link-icon-type*='svg']::after {
     filter: invert(1);
   }
 }

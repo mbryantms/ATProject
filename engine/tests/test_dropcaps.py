@@ -93,8 +93,27 @@ class EnhancerTests(TestCase):
             out,
         )
 
+    def test_leading_margin_note_leaves_dropcap_for_body_text(self):
+        html = render_markdown(
+            "[Margin note 3.]{.marginnote} [Inline formatting:]{.smallcaps} Text.",
+            context={},
+        )
+        self.assertIn('<span class="marginnote">Margin note 3.</span>', html)
+        self.assertIn('<span class="dropcap-letter">I</span>nline formatting:', html)
+        self.assertEqual(html.count("dropcap-letter"), 1)
+
+    def test_explicit_dropcaps_skip_notes_and_their_contents(self):
+        note = '<span class="marginnote"><code>x</code> <em>Note</em></span>'
+        out = _run(f'<div class="dropcap"><p>{note} Body.</p></div>')
+        self.assertIn(note, out)
+        self.assertIn('<span class="dropcap-letter">B</span>ody.', out)
+        out = _run('<div class="marginnote dropcap"><p>Note.</p></div>')
+        self.assertNotIn("dropcap", out)
+
     def test_non_letter_openings_are_left_alone(self):
         for html in (
+            '<p><span class="marginnote">Margin note only.</span></p>',
+            '<p><span class="marginnote">Note.</span> <code>example</code></p>',
             "<p>2024 was a year.</p>",
             '<p><img src="x.png" alt="x"> Caption-ish.</p>',
             "<p><code>x = 1</code> is code.</p>",

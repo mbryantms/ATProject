@@ -95,7 +95,13 @@ class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
             "js/admin-post-aux.js",
             "js/admin-clipboard.js",
         )
-        css = {"all": ("css/admin-common.css", "css/admin-post.css")}
+        css = {
+            "all": (
+                "css/admin-common.css",
+                "css/admin-post.css",
+                "css/dist/link-icons.css",
+            )
+        }
 
     list_display = [
         "slug",

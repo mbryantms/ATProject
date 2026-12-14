@@ -3761,6 +3761,13 @@ script {
   font-variant-caps: initial;
 }
 
+/* Older saved articles may have the opening letter and quote wrapped inside a note. */
+:is(#markdownBody, .markdownBody)
+  :is(.marginnote, .sidenote)
+  :is(.dropcap-letter, .dropcap-punct) {
+  all: unset;
+}
+
 /*	On viewports wide enough to display margin notes, enable relative-to-graf
 	margin note positioning.
  */
@@ -6049,4 +6056,87 @@ figure table.figure-data {
   gap: 0.3em 1em;
   flex-wrap: wrap;
   font-size: 0.85em;
+}
+
+/* Searchable Markdown reference. Keep the sample at article scale. */
+#markdownBody .icon-catalog {
+  margin-block: 1.4em;
+  text-indent: 0;
+  text-align: start;
+  hyphens: none;
+}
+.icon-catalog [hidden] {
+  display: none !important;
+}
+.icon-catalog .icon-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+  font: 0.8rem/1.4 var(--AT-sans-serif-font-stack);
+}
+#markdownBody .icon-catalog :is(input, select, button) {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 33%, transparent);
+  border-radius: 0.2rem;
+  padding: 0.34em 0.55em;
+  max-width: 100%;
+  min-height: 2rem;
+}
+.icon-catalog input {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+.icon-catalog select option {
+  color: CanvasText;
+  background: Canvas;
+}
+.icon-catalog output {
+  flex: 1 0 100%;
+  overflow-wrap: anywhere;
+}
+.icon-catalog .icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0 1.2rem;
+}
+.icon-catalog .icon-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 0.55rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3rem;
+}
+.icon-entry .icon-specimen {
+  font-size: 0.96em;
+}
+#markdownBody .icon-entry :is(button, code) {
+  font: 0.67rem/1.35 var(--AT-monospaced-font-stack);
+  white-space: normal;
+  padding: 0.25em 0.44em;
+  min-height: 1.6rem;
+}
+#markdownBody .icon-entry button {
+  cursor: pointer;
+}
+#markdownBody .icon-entry button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+#markdownBody .icon-entry :is(details, small) {
+  flex-basis: 100%;
+  min-width: 0;
+  font: 0.73rem/1.4 var(--AT-sans-serif-font-stack);
+  color: color-mix(in srgb, currentColor 76%, transparent);
+}
+.icon-entry summary {
+  cursor: pointer;
 }
