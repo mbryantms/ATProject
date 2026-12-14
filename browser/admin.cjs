@@ -35,6 +35,14 @@ async function check(browser) {
   await p.route('**/recovery/', (route) =>
     route.fulfill({ json: { version: 'test' } }),
   );
+  // The test database stores file names only. Serve a large intrinsic image
+  // to catch regressions even on a machine with an empty media directory.
+  await p.route('**/assets/*.webp', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1800"/>',
+    }),
+  );
   for (const width of [1440, 1024, 844, 768, 390, 320]) {
     await p.setViewportSize({ width, height: width === 844 ? 390 : 900 });
     await p.emulateMedia({
@@ -163,6 +171,18 @@ async function check(browser) {
     await p.fill('#id_description', 'A short summary');
     for (const name of ['Research', 'Presentation', 'History', 'Write']) {
       await tab(name);
+      if (name === 'Research') {
+        const row = p.locator('#similar_outgoing-group tr.has_original').first();
+        await row.locator('.field-target_post_link a').waitFor();
+        assert.ok(!(await row.locator('.original p').isVisible()));
+        assert.ok(
+          await row.locator('.field-score p').evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length === 1;
+          }),
+        );
+      }
       assert.ok(
         await p.evaluate(() => document.body.scrollWidth <= window.innerWidth),
         name,
@@ -180,6 +200,24 @@ async function check(browser) {
     );
     if (width === 1440) {
       await p.locator('[data-studio-media]').first().click();
+      await p.locator('.atp-drawer-tab').filter({ hasText: 'Library' }).click();
+      const buttons = p.locator('.atp-card-actions button');
+      await buttons.first().waitFor();
+      assert.equal(await buttons.count(), 4);
+      assert.ok(
+        await buttons.evaluateAll((items) =>
+          items.every((el) => {
+            const r = document.createRange();
+            r.selectNodeContents(el);
+            const text = r.getBoundingClientRect(),
+              box = el.getBoundingClientRect();
+            return (
+              Math.abs(text.top + text.bottom - box.top - box.bottom) <= 3 &&
+              Math.abs(text.left + text.right - box.left - box.right) <= 3
+            );
+          }),
+        ),
+      );
       let calls = 0;
       await p.route('**/upload-asset/', async (route) => {
         if (route.request().method() !== 'POST') return route.fallback();
@@ -235,6 +273,31 @@ async function check(browser) {
   await p.locator('.su-filter').filter({ hasText: 'Status' }).first().click();
   await p.locator('[cmdk-item]').filter({ hasText: 'Published' }).first().click();
   await p.waitForURL(/status__exact=published/);
+  for (const report of ['assetmetadata', 'assetrendition']) {
+    await open('engine/' + report + '/');
+    const list = p.locator('.su-media-report');
+    await list.waitFor();
+    for (const width of [1440, 390]) {
+      await p.setViewportSize({ width, height: 840 });
+      assert.ok(
+        await list.evaluate(
+          (el) => el.parentElement.scrollWidth <= el.parentElement.clientWidth,
+        ),
+      );
+      const img = list.locator('.mk-report-thumb').first();
+      assert.deepEqual(
+        await img.evaluate((el) => [el.tagName, el.offsetWidth, el.offsetHeight]),
+        ['IMG', 40, 40],
+      );
+      assert.ok(
+        await list
+          .locator('tbody tr')
+          .first()
+          .evaluate((el) => el.offsetHeight < (window.innerWidth > 1000 ? 80 : 255)),
+      );
+    }
+    await p.setViewportSize({ width: 1280, height: 900 });
+  }
   await open('engine/source/');
   await p.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', {

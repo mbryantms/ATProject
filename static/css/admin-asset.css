@@ -158,3 +158,180 @@
   border-radius: 4px;
   border: 1px solid var(--hairline-color);
 }
+
+/* Read-only media reports. Keep the preview and the original link separate. */
+.mk-report-asset {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 165px;
+  max-width: 320px;
+  text-align: left;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mk-report-asset strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.mk-report-asset code {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--body-quiet-color);
+  white-space: normal;
+}
+.mk-report-thumb {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 5px;
+  box-sizing: border-box;
+  object-fit: contain;
+  background: var(--darkened-bg);
+  border: 1px solid var(--hairline-color);
+}
+span.mk-report-thumb {
+  display: grid;
+  place-items: center;
+  text-transform: uppercase;
+  color: var(--body-quiet-color);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.mk-report-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 11px var(--font-family-monospace);
+}
+.mk-report-color i {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--hairline-color);
+  border-radius: 3px;
+}
+body:is(.model-assetmetadata, .model-assetrendition) #changelist .results {
+  container: media-report / inline-size;
+}
+#changelist #result_list.su-media-report tbody :is(th, td) {
+  vertical-align: middle;
+  padding: 8px 10px;
+  white-space: normal;
+}
+.su-media-report .field-original_asset a {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.su-media-report :is(.field-metadata_summary, .field-preset_badge) {
+  overflow-wrap: anywhere;
+  max-width: 280px;
+}
+.su-media-report .field-preset_badge .mk-pill {
+  white-space: normal;
+}
+.su-media-report :is(.field-dimensions, .field-file_size_display) {
+  font-variant-numeric: tabular-nums;
+  text-wrap: nowrap;
+}
+@container media-report (max-width: 890px) {
+  #changelist #result_list.su-media-report,
+  #changelist #result_list.su-media-report tbody {
+    display: block;
+    width: 100%;
+  }
+  #changelist #result_list.su-media-report thead {
+    display: block;
+    overflow: auto;
+    border-bottom: 1px solid var(--hairline-color);
+  }
+  #changelist #result_list.su-media-report thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    background: var(--darkened-bg);
+  }
+  #changelist #result_list.su-media-report thead tr::before {
+    content: 'Sort by';
+    font-size: 11px;
+    color: var(--body-quiet-color);
+    align-self: center;
+    padding-inline: 10px 4px;
+  }
+  #changelist #result_list.su-media-report thead th:not(.sortable) {
+    display: none;
+  }
+  #changelist #result_list.su-media-report tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 93px), 1fr));
+    padding: 12px;
+    gap: 8px;
+    border-bottom: 1px solid var(--hairline-color);
+  }
+  #changelist #result_list.su-media-report tbody :is(th, td) {
+    background: none;
+    padding: 0;
+    border: none;
+    font-size: 12px;
+    min-width: 0;
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+  .su-media-report .field-metadata_summary {
+    grid-column: 1/-1;
+  }
+  .su-media-report .mk-report-asset {
+    max-width: none;
+    min-width: 0;
+  }
+  .su-media-report td[data-column]:not(.field-original_asset)::before {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--body-quiet-color);
+    font-size: 11px;
+    content: attr(data-column);
+  }
+  .su-media-report .field-original_asset a {
+    display: inline-block;
+    padding-block: 6px;
+    white-space: normal;
+  }
+  .su-media-report .field-original_asset {
+    grid-column: -2/-1;
+    grid-row: 1;
+    align-self: center;
+    text-align: end;
+  }
+  .su-media-report .field-report_asset {
+    grid-column: 1/-2;
+    grid-row: 1;
+  }
+  #changelist #result_list.su-media-report:has(.column-captured_at) tbody tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .su-media-report .field-captured_at {
+    grid-column: 1 / 3;
+  }
+  .su-media-report .field-updated_at {
+    grid-column: 3 / -1;
+  }
+  .su-media-report .field-status_badge {
+    justify-self: start;
+  }
+  .su-media-report .field-dimensions {
+    text-wrap: wrap;
+  }
+}
+@container media-report (max-width: 240px) {
+  .su-media-report
+    :is(
+      .field-report_asset,
+      .field-original_asset,
+      .field-captured_at,
+      .field-updated_at
+    ) {
+    grid-column: 1/-1;
+    grid-row: auto;
+    text-align: start;
+  }
+}

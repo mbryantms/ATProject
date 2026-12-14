@@ -121,6 +121,37 @@
   padding: 0.2rem;
   border-top: var(--rule);
 }
+/* Keep native scrolling, keyboard navigation and high-contrast controls. */
+@media (forced-colors: none) {
+  :is(.reading-progress, #section-outline) {
+    --outline-thumb: color-mix(in srgb, currentColor 46%, transparent);
+    scrollbar-width: thin;
+    scrollbar-color: var(--outline-thumb) transparent;
+  }
+  :is(.reading-progress, #section-outline):is(:hover, :focus-within) {
+    --outline-thumb: color-mix(in srgb, currentColor 62%, transparent);
+  }
+  @supports selector(::-webkit-scrollbar) {
+    :is(.reading-progress, #section-outline) {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    :is(.reading-progress, #section-outline)::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    :is(.reading-progress, #section-outline)::-webkit-scrollbar-thumb {
+      background: var(--outline-thumb);
+      border-radius: 6px;
+    }
+    :is(.reading-progress, #section-outline)::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    :is(.reading-progress, #section-outline)::-webkit-scrollbar-button {
+      display: none;
+    }
+  }
+}
 #section-outline a[aria-current] {
   background: var(--AT-TOC-link-hover-background-color);
   font-weight: 700;

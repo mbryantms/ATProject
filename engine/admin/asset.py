@@ -11,6 +11,7 @@ This module contains admin configurations for the asset management system, inclu
 """
 
 import csv
+import re
 
 from django import forms
 from django.contrib import admin, messages
@@ -18,7 +19,7 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Case, Count, F, Value, When
+from django.db.models import Case, Count, F, Prefetch, Value, When
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.urls import path
@@ -37,7 +38,7 @@ from engine.models import (
     PostAsset,
 )
 
-from .display import muted
+from .display import admin_change_link, muted
 from .media_cleanup import candidates, cleanup, fingerprint, run_admin_cleanup, size_of
 from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin
 from .operations import QualityFilter, media_usage, quality
@@ -625,8 +626,6 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         """Optimize queryset for list view."""
-        from django.db.models import Prefetch
-
         qs = super().get_queryset(request)
         # Prefetch related objects to avoid N+1 queries. Renditions are
         # prefetched (completed only) so thumbnail_url() can pick a small image
@@ -1752,30 +1751,90 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return f"{size_bytes:.2f} TB"
 
 
-# --------------------------
-# AssetMetadata Admin
-# --------------------------
-@admin.register(AssetMetadata)
-class AssetMetadataAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
-    """Read-only, cross-asset browser over extracted metadata.
+class AssetReportAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
+    """Keep audit rows small even when a file has many large variants."""
 
-    Metadata is also shown inline on each Asset; this standalone view exists for
-    fleet-wide queries (e.g. filter by camera, find assets missing metadata).
-    It is view-only — metadata is extracted by the pipeline, never hand-entered.
-    """
+    class Media:
+        css = {"all": ("css/admin-common.css", "css/admin-asset.css")}
+
+    list_per_page = 50
+    list_filter = ("asset__asset_type",)
+
+    def get_queryset(self, request):
+        # Use one bounded image per asset across the page. Never load an
+        # original, a video stream or a full-size export for a list preview.
+        previews = (
+            AssetRendition.objects.filter(
+                status=AssetRendition.Status.COMPLETED,
+                format__in=("auto", "jpeg", "jpg", "png", "webp", "avif", "gif"),
+                width__range=(1, 640),
+                file_size__lte=512 * 1024,
+                preset__in=("", "thumbnail", "poster"),
+            )
+            .exclude(file="")
+            .only("asset_id", "file", "cdn_url")
+            .order_by("width", "file_size", "pk")[:1]
+        )
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("asset")
+            .prefetch_related(
+                Prefetch(
+                    "asset__renditions", queryset=previews, to_attr="report_previews"
+                )
+            )
+        )
+
+    @admin.display(description="Asset", ordering="asset__key")
+    def report_asset(self, obj):
+        asset = obj.asset
+        if asset.report_previews:
+            src = asset.report_previews[0].url
+        else:
+            src = getattr(obj, "report_placeholder", None) or getattr(
+                obj, "lqip_data_url", ""
+            )
+            if not src.startswith(
+                ("data:image/webp;base64,", "data:image/jpeg;base64,")
+            ):
+                src = ""
+        if src:
+            thumb = format_html(
+                '<img src="{}" class="mk-report-thumb" alt="" width="40" height="40" loading="lazy" decoding="async">',
+                src,
+            )
+        else:
+            thumb = format_html(
+                '<span class="mk-report-thumb">{}</span>',
+                asset.TYPE_PREFIXES.get(asset.asset_type, "file"),
+            )
+        return format_html(
+            '<span class="mk-report-asset">{}<span><strong>{}</strong><code>{}</code></span></span>',
+            thumb,
+            asset.title or asset.get_asset_type_display(),
+            asset.key,
+        )
+
+    @admin.display(description="Original")
+    def original_asset(self, obj):
+        return admin_change_link(obj.asset, "Open asset")
+
+
+@admin.register(AssetMetadata)
+class AssetMetadataAdmin(AssetReportAdmin):
+    """Inspect extracted information without downloading source files."""
 
     list_display = (
-        "asset_key_with_preview",
+        "report_asset",
         "metadata_summary",
-        "has_camera_info_display",
-        "has_gps_display",
-        "has_audio_info_display",
-        "has_color_info_display",
         "captured_at",
         "updated_at",
+        "original_asset",
     )
+    search_help_text = "Select a title to inspect its metadata."
 
-    list_filter = (
+    list_filter = AssetReportAdmin.list_filter + (
         "camera_make",
         "camera_model",
         "captured_at",
@@ -1799,7 +1858,6 @@ class AssetMetadataAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
         "subject",
     )
 
-    list_select_related = ("asset",)
     readonly_fields = (
         "asset",
         "created_at",
@@ -1901,77 +1959,34 @@ class AssetMetadataAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
         ),
     )
 
-    @admin.display(description="Asset", ordering="asset__key")
-    def asset_key_with_preview(self, obj):
-        """Display asset key with thumbnail preview."""
-        from django.urls import reverse
-
-        change_url = reverse("admin:engine_asset_change", args=[obj.asset.pk])
-        if obj.asset.asset_type == "image" and obj.asset.file:
-            return format_html(
-                '<div class="mk-asset-row">'
-                '<img src="{}" class="mk-asset-row__thumb" alt="" />'
-                '<a href="{}"><code class="mk-code">{}</code></a></div>',
-                obj.asset.file.url,
-                change_url,
-                obj.asset.key,
-            )
-        return format_html(
-            '<a href="{}"><code class="mk-code">{}</code></a>',
-            change_url,
-            obj.asset.key,
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .defer("exif_data", "custom_fields", "color_palette")
         )
 
-    @admin.display(description="Metadata Summary")
+    @admin.display(description="Metadata")
     def metadata_summary(self, obj):
-        """Display compact summary of available metadata."""
-        info_parts = []
-
-        if obj.camera_make or obj.camera_model:
-            camera = f"{obj.camera_make or ''} {obj.camera_model or ''}".strip()
-            info_parts.append(f"📷 {camera[:20]}")
-
-        if obj.artist or obj.album:
-            audio = f"{obj.artist or ''} - {obj.album or ''}".strip(" -")
-            info_parts.append(f"🎵 {audio[:20]}")
-
-        if obj.author:
-            info_parts.append(f"📄 {obj.author[:20]}")
-
-        if obj.has_gps:
-            info_parts.append("📍 GPS")
-
-        if obj.average_color:
-            info_parts.append(
-                f'<span class="mk-color-swatch mk-color-swatch--sm" '
-                f'style="background:{obj.average_color};vertical-align:middle;" '
-                f'title="{obj.average_color}"></span>'
+        parts = [
+            " ".join(filter(None, (obj.camera_make, obj.camera_model))),
+            " · ".join(filter(None, (obj.artist, obj.album))),
+            obj.author,
+            "GPS" if obj.has_gps else "",
+        ]
+        if obj.average_color and re.fullmatch(r"#[0-9a-fA-F]{6}", obj.average_color):
+            parts.append(
+                format_html(
+                    '<span class="mk-report-color"><i style="background-color:{}"></i>{}</span>',
+                    obj.average_color,
+                    obj.average_color,
+                )
             )
-
-        if not info_parts:
-            return mark_safe('<em class="mk-muted">No metadata</em>')
-
-        return mark_safe(f'<div style="font-size:11px;">{" • ".join(info_parts)}</div>')
-
-    @admin.display(description="Camera", boolean=True)
-    def has_camera_info_display(self, obj):
-        """Display if camera metadata exists."""
-        return obj.has_camera_info
-
-    @admin.display(description="GPS", boolean=True)
-    def has_gps_display(self, obj):
-        """Display if GPS coordinates exist."""
-        return obj.has_gps
-
-    @admin.display(description="Audio", boolean=True)
-    def has_audio_info_display(self, obj):
-        """Display if audio metadata exists."""
-        return obj.has_audio_info
-
-    @admin.display(description="Color", boolean=True)
-    def has_color_info_display(self, obj):
-        """Display if color information exists."""
-        return bool(obj.average_color or obj.dominant_colors)
+        elif obj.dominant_colors:
+            parts.append("Color palette")
+        return format_html_join(
+            " · ", "{}", ((item,) for item in parts if item)
+        ) or muted("No metadata")
 
     @admin.display(description="GPS Location")
     def gps_map_display(self, obj):
@@ -1986,7 +2001,7 @@ class AssetMetadataAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
 # AssetRendition Admin
 # --------------------------
 @admin.register(AssetRendition)
-class AssetRenditionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
+class AssetRenditionAdmin(AssetReportAdmin):
     """Read-only, cross-asset browser over generated renditions.
 
     Renditions are also shown inline on each Asset; this standalone view exists
@@ -1995,18 +2010,21 @@ class AssetRenditionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     """
 
     list_display = (
-        "rendition_display",
-        "asset_key",
-        "width",
-        "height",
+        "report_asset",
+        "dimensions",
         "format",
         "quality",
         "preset_badge",
         "file_size_display",
         "status_badge",
+        "original_asset",
+    )
+    ordering = ("asset__key", "width", "format")
+    search_help_text = (
+        "Open a title for rendition details. The preview identifies the original asset."
     )
 
-    list_filter = (
+    list_filter = AssetReportAdmin.list_filter + (
         "format",
         "quality",
         "status",
@@ -2018,8 +2036,6 @@ class AssetRenditionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     search_fields = ("asset__key", "asset__title", "preset")
 
     readonly_fields = ("asset", "file_size", "created_at", "updated_at")
-
-    list_select_related = ["asset"]
 
     fieldsets = (
         (
@@ -2074,26 +2090,16 @@ class AssetRenditionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
         ),
     )
 
-    @admin.display(description="Preview")
-    def rendition_display(self, obj):
-        """Show rendition preview."""
-        if obj.file:
-            return format_html(
-                '<img src="{}" class="mk-rendition-thumb" alt="" />',
-                obj.file.url,
-            )
-        return "-"
-
-    @admin.display(description="Asset")
-    def asset_key(self, obj):
-        """Display asset key with link."""
-        from django.urls import reverse
-
-        return format_html(
-            '<a href="{}"><code class="mk-code">{}</code></a>',
-            reverse("admin:engine_asset_change", args=[obj.asset.pk]),
-            obj.asset.key,
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(report_placeholder=F("asset__metadata__lqip_data_url"))
         )
+
+    @admin.display(description="Dimensions", ordering="width")
+    def dimensions(self, obj):
+        return f"{obj.width} × {obj.height}" if obj.height else f"{obj.width}w"
 
     @admin.display(description="Preset")
     def preset_badge(self, obj):
@@ -2105,7 +2111,7 @@ class AssetRenditionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
             obj.preset,
         )
 
-    @admin.display(description="File Size")
+    @admin.display(description="File Size", ordering="file_size")
     def file_size_display(self, obj):
         """Display file size in human-readable format."""
         return obj.human_file_size

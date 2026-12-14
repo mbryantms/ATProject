@@ -105,6 +105,17 @@ function Filters({ items }) {
 export function mountLists() {
   const list = document.getElementById('changelist');
   if (!list) return;
+  // Use Django's column labels even after sorting and on translated pages.
+  const report = list.querySelector('#result_list:has(.column-report_asset)');
+  if (report) {
+    const headers = Array.from(report.tHead.rows[0].cells, (cell) =>
+      cell.querySelector('.text').textContent.trim(),
+    );
+    for (const cell of report.querySelectorAll('tbody td')) {
+      cell.dataset.column = headers[cell.cellIndex];
+    }
+    report.classList.add('su-media-report');
+  }
   const search = list.querySelector('#searchbar');
   if (search)
     search.placeholder =

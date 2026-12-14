@@ -20,6 +20,8 @@ from engine.admin.media_cleanup import candidates
 from engine.bibliography.zotero_sync import import_existing
 from engine.models import (
     Asset,
+    AssetMetadata,
+    AssetRendition,
     Page,
     Post,
     PostCitation,
@@ -53,6 +55,79 @@ class ReleaseTests(TestCase):
 
     def setUp(self):
         self.client.force_login(self.editor)
+
+    def test_compact_media_reports(self):
+        photo, doc = Asset.objects.bulk_create(
+            [
+                Asset(
+                    key="img-river",
+                    title="Survey",
+                    asset_type="image",
+                    file="assets/original.jpg",
+                ),
+                Asset(
+                    key="doc-river",
+                    title="Notes",
+                    asset_type="document",
+                    file="assets/source.pdf",
+                ),
+            ]
+        )
+        AssetMetadata.objects.bulk_create(
+            [
+                AssetMetadata(
+                    asset=photo, camera_model="Camera <test>", average_color="#bababa"
+                ),
+                AssetMetadata(asset=doc, author="River Office"),
+            ]
+        )
+        versions = AssetRendition.objects.bulk_create(
+            [
+                AssetRendition(
+                    asset=photo,
+                    width=w,
+                    height=w,
+                    format="webp",
+                    file=f"assets/report-{w}.webp",
+                    file_size=w * 50,
+                    status="completed" if w != 100 else "failed",
+                )
+                for w in (100, 400, 800, 2400)
+            ]
+        )
+        for name, record in (("assetmetadata", photo), ("assetrendition", versions[0])):
+            response = self.client.get(reverse(f"admin:engine_{name}_changelist"))
+            self.assertEqual(response.status_code, 200)
+            soup = BeautifulSoup(response.content, "html.parser")
+            thumb = soup.select("#result_list img.mk-report-thumb")
+            self.assertEqual(
+                len(thumb), 1 if name == "assetmetadata" else len(versions)
+            )
+            for img in thumb:
+                self.assertTrue(img["src"].endswith("/assets/report-400.webp"))
+                self.assertEqual(
+                    [img[x] for x in ("width", "height", "loading", "decoding")],
+                    ["40", "40", "lazy", "async"],
+                )
+            self.assertContains(
+                response, reverse(f"admin:engine_{name}_change", args=[record.pk])
+            )
+            self.assertContains(
+                response, reverse("admin:engine_asset_change", args=[photo.pk])
+            )
+            self.assertNotContains(response, "assets/original.jpg")
+            self.assertNotContains(response, "assets/source.pdf")
+            if name == "assetmetadata":
+                self.assertContains(response, "Camera &lt;test&gt;")
+                self.assertContains(response, "River Office")
+        AssetRendition.objects.filter(width=400).delete()
+        for name in ("assetmetadata", "assetrendition"):
+            missing = self.client.get(reverse(f"admin:engine_{name}_changelist"))
+            self.assertFalse(
+                BeautifulSoup(missing.content, "html.parser").select(
+                    "#result_list img.mk-report-thumb"
+                )
+            )
 
     def test_editor_query_budget(self):
         # The creation signal already captured version one.
