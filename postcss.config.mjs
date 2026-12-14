@@ -8,10 +8,12 @@ import postcssImport from 'postcss-import';
 import postcssMixins from 'postcss-mixins';
 import postcssNested from 'postcss-nested';
 import postcssSorting from 'postcss-sorting';
+import linkIcons from './frontend/build-link-icons.mjs';
 
 export default {
   plugins: [
     postcssImport,
+    linkIcons,
     postcssMixins,
     postcssNested,
     postcssCustomProperties,

@@ -29,7 +29,22 @@ async function checkArticleType(page) {
       sample.children,
       (el) => el.getBoundingClientRect().width,
     );
+    // Older cached articles can still contain a drop cap inside a margin note.
+    const opening = document.createElement('p');
+    opening.className = 'dropcap dropcap-cinzel';
+    const placement = innerWidth >= 1497 ? 'sidenote' : 'inline';
+    opening.innerHTML = `<span class="marginnote ${placement}"><span class="marginnote-inner-wrapper"><span class="dropcap-letter"><span class="dropcap-punct">“</span>M</span>argin note”</span></span><span class="dropcap-letter">B</span>ody.`;
+    sample.append(opening);
+    const note = opening.querySelector('.marginnote-inner-wrapper');
+    const letter = note.querySelector('.dropcap-letter');
     const values = {
+      noteSize: size(note),
+      letterSize: size(letter),
+      quoteSize: size(letter.firstElementChild),
+      letterStyle: getComputedStyle(letter).fontStyle,
+      noteStyle: getComputedStyle(note).fontStyle,
+      letterFloat: getComputedStyle(letter).float,
+      bodyCap: size(opening.lastElementChild),
       adjust: getComputedStyle(quote).textSizeAdjust,
       body: size(body),
       serif: size(serif),
@@ -42,6 +57,11 @@ async function checkArticleType(page) {
     return values;
   });
   assert.equal(result.adjust, '100%');
+  assert.equal(result.letterSize, result.noteSize);
+  assert.equal(result.quoteSize, result.noteSize);
+  assert.equal(result.letterStyle, result.noteStyle);
+  assert.equal(result.letterFloat, 'none');
+  assert.ok(result.bodyCap > result.serif);
   assert.equal(result.serif, result.body);
   assert.equal(result.sans, result.serif);
   assert.ok(Math.abs(result.quote - 0.95 * result.serif) < 0.1);
@@ -163,6 +183,31 @@ async function checkNavigatorClearance(page, widget) {
     window.scrollTo(0, y);
   }, start);
   await widget.waitFor({ state: 'visible' });
+}
+
+// Use the actual stylesheet, including generated brand, category and file rules.
+async function checkLinkIcons(page, dark) {
+  const icons = await page.evaluate(() => {
+    const sample = document.createElement('div');
+    document.body.append(sample);
+    const values = ['youtube', 'doi', 'newspaper', 'pdf'].map((name) => {
+      const link = document.createElement(name === 'newspaper' ? 'span' : 'a');
+      if (name === 'newspaper') link.className = 'icon-specimen';
+      link.dataset.linkIcon = name;
+      link.dataset.linkIconType = 'svg';
+      link.textContent = 'Source';
+      sample.append(link);
+      const style = getComputedStyle(link, '::after');
+      return { name, url: style.backgroundImage, filter: style.filter };
+    });
+    sample.remove();
+    return values;
+  });
+  for (const icon of icons) {
+    assert.ok(icon.url.startsWith('url("http://testserver/static/'), icon.url);
+    assert.ok(icon.url.endsWith('/' + icon.name + '.svg")'), icon.name);
+    assert.equal(icon.filter, dark ? 'invert(1)' : 'none');
+  }
 }
 
 async function run() {
@@ -288,6 +333,7 @@ async function run() {
               ),
           );
           const dark = theme === 'dark' || (theme === 'auto' && scheme === 'dark');
+          if (width === 375 || width === 1440) await checkLinkIcons(p, dark);
           const style = await tip.evaluate((e) => {
             const s = getComputedStyle(e),
               rect = e.getBoundingClientRect();

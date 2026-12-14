@@ -253,6 +253,69 @@ async function check(browser) {
     await p.goto(new URL(path, manage).href);
     await p.waitForSelector('#studio-navigation button');
   };
+  await open('engine/post/add/');
+  await p.waitForFunction(() => window.__atpMarkdownEditorView);
+  const editorText = () =>
+    p.evaluate(() => window.__atpMarkdownEditorView.state.doc.toString());
+  const edit = async (text, anchor, head = anchor) =>
+    p.evaluate(
+      ([text, anchor, head]) => {
+        const view = window.__atpMarkdownEditorView;
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          selection: { anchor, head },
+        });
+        view.focus();
+      },
+      [text, anchor, head],
+    );
+  const picker = p.locator('.mdh-overlay');
+  for (const width of [1280, 375]) {
+    await p.setViewportSize({ width, height: 840 });
+    await edit('[Map](https://example.org "Read this"){.sample .icon-not}', 2);
+    await p.keyboard.press('Control+/');
+    await picker.locator('.mdh-search').fill('youtu.be');
+    const sample = picker.locator('.icon-specimen[data-link-icon="youtube"]');
+    await sample.waitFor();
+    assert.ok(
+      await sample.evaluate((el) =>
+        getComputedStyle(el, '::after').backgroundImage.includes('youtube.'),
+      ),
+    );
+    assert.ok(await picker.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await p.keyboard.press('Enter');
+    assert.equal(
+      await editorText(),
+      '[Map](https://example.org "Read this"){.sample link-icon="youtube"}',
+    );
+    await p.click('[data-md-helper-open]');
+    await picker.getByText('Automatic', { exact: true }).click();
+    assert.equal(await editorText(), '[Map](https://example.org "Read this"){.sample}');
+    await edit('Map', 0, 3);
+    await p.click('[data-md-helper-open]');
+    if (width > 767) await picker.getByRole('button', { name: /^Link icons/ }).click();
+    else await picker.locator('select').selectOption('Link icons');
+    await picker.locator('.mdh-search').fill('newspaper');
+    await p.keyboard.press('Enter');
+    assert.equal(await editorText(), '[Map](https://){link-icon="newspaper"}');
+  }
+  await p.setViewportSize({ width: 1280, height: 840 });
+  await p.fill('#id_title', 'Link icons');
+  await edit(
+    require('node:fs').readFileSync('posts-md/lorem-ipsum-link-icons.md', 'utf8'),
+    0,
+  );
+  await p.click('[aria-label="Preview"]');
+  const iconFrame = p.frameLocator('#markdown-preview-iframe');
+  await iconFrame.locator('a[data-link-icon="youtube"]').waitFor();
+  await iconFrame.locator('.icon-entry').first().waitFor();
+  const catalog = require('../frontend/link-icons.json');
+  assert.equal(
+    await iconFrame.locator('.icon-entry').count(),
+    Object.keys({ ...catalog.local, ...catalog.brands, ...catalog.symbols, EPUB: '' })
+      .length,
+  );
+  await p.click('#markdown-preview-close');
   await open('');
   await p.getByRole('tab', { name: 'All tools' }).click();
   await p.keyboard.press('Control+k');

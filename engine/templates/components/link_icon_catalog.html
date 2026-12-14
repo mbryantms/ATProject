@@ -1,0 +1,25 @@
+<div class="icon-catalog" data-icon-catalog>
+  <div class="icon-controls" hidden>
+    <input type="search" aria-label="Search link icons" placeholder="Name, domain or extension" autocomplete="off">
+    <select aria-label="Filter link icons">
+      <option value="">All icons</option>
+      <option>Sites</option>
+      <option>Subjects</option>
+      <option>Files</option>
+    </select>
+    <output aria-live="polite"></output>
+  </div>
+  <div class="icon-grid">
+    {% for icon in icons %}
+      <div class="icon-entry" data-kind="{{ icon.group }}">
+        <span class="icon-specimen" data-link-icon="{{ icon.key }}" data-link-icon-type="{% if icon.key == 'EPUB' %}text,sans,quad{% else %}svg{% endif %}">{{ icon.label }}</span>
+        <code>{{ icon.key }}</code>
+        {% if icon.summary|length > 54 %}
+          <details><summary>{{ icon.summary|truncatechars:38 }}</summary>{{ icon.summary }}</details>
+        {% else %}
+          <small>{{ icon.summary }}</small>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</div>

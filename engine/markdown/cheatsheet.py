@@ -143,7 +143,7 @@ CHEATSHEET_SECTIONS = [
             _i(
                 "[text](https://example.com)",
                 "[${1:text}](${2:https://example.com})",
-                "External link — gets `target=_blank`, `rel=noopener`, domain icon",
+                "External links open in a new tab. File icons take priority over site icons.",
             ),
             _i(
                 "[text](/posts/other-slug/)",
@@ -156,6 +156,11 @@ CHEATSHEET_SECTIONS = [
                 "Link with a title attribute",
             ),
             _i(
+                '[text](url){link-icon="book-open"}',
+                '[${1:text}](${2:url}){link-icon="${3:book-open}"}',
+                "Place the cursor in a link and open Link icons to choose a symbol. Type inside the quotes for suggestions.",
+            ),
+            _i(
                 "[text](url){.icon-not}",
                 "[${1:text}](${2:url}){.icon-not}",
                 "Suppress the automatic link icon",
@@ -165,12 +170,17 @@ CHEATSHEET_SECTIONS = [
                 "[${1:text}][${2:ref}]\n\n[${2:ref}]: ${3:https://example.com}\n$0",
                 "Reference-style link (define anywhere)",
             ),
+            _i(
+                "::: {.link-icon-catalog}\n:::",
+                "::: {.link-icon-catalog}\n:::",
+                "Display the searchable link icon catalog in an article. Use once on a line of its own.",
+            ),
             _i("https://example.com", None, "A bare URL is auto-linked"),
             _i(
                 "Auto-decorated domains",
                 None,
-                "ArXiv, GitHub, Wikipedia, YouTube, X, Mastodon, Reddit, NYT, "
-                "Google Scholar, PubMed, Internet Archive, and more",
+                "DOI, arXiv, ORCID, GitHub, Wikipedia, YouTube, Bluesky, Reddit, "
+                "Google Scholar, PubMed, Internet Archive and more. Unrecognized sites stay plain.",
             ),
         ],
     },
