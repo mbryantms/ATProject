@@ -108,7 +108,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", specifier = ">=1.8.1" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.7.0" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.10" },
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "pypandoc-binary", specifier = ">=1.17" },
     { name = "pypdf", specifier = ">=7.1.0" },
