@@ -4640,7 +4640,10 @@ table {
   overflow-x: auto;
   overflow-y: auto;
   max-height: calc(100vh - 8rem);
-  overscroll-behavior: none;
+  /* Keep horizontal panning local and allow page scrolling at either edge. */
+  overscroll-behavior-x: none;
+  /* Avoid losing wheel steps at fractional last-row heights in Chromium. */
+  contain: paint;
 }
 
 /*=-------------------=*/
@@ -4698,7 +4701,7 @@ It works mostly in: tables in the base page, not in a collapse, not wider than t
 Because of the limited scope & many bugs, the naive approach was not worth implementing: small simple tables don't need it, while the large complex tables that do are relatively rare & would probably trigger bugs.
 
 So we implement them in a more complex way to work around bugs.
-To limit sticky issues, we only do sticky headers on 'large' tables where 'large' > 1 viewport height (ie. a table which would require scrolling). So the table becomes v-scrollable within an inner scroll container (set to be substantially smaller than the window size so there is plenty of room to click on and 'untrap' the mouse), like code-blocks on mobile.
+To limit sticky issues, we only do sticky headers on 'large' tables where 'large' > 1 viewport height (ie. a table which would require scrolling). Tall tables scroll inside a bounded container, then pass vertical scrolling back to the page.
 Within that scroll container, the headers are sticky.
 Since they are confined to the inner container and don't need to interact with any other page elements, most of the problems of sticky elements are avoided.
 Then other issues are dealt with by a bunch of small CSS tweaks.
@@ -5725,6 +5728,95 @@ figure table.figure-data {
   .article-contents details > .list-level-1:has(> li:nth-child(2)) {
     columns: 2;
     column-gap: 1.6rem;
+  }
+}
+/* Keep the abstract first on small screens. Desktop places the outline
+   before it so the article can flow back to its usual width below the list. */
+.article-opening {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.article-view #markdownBody .article-opening > * {
+  width: 100%;
+  margin-block: 0.4rem;
+}
+.article-opening .article-abstract {
+  order: -1;
+}
+@media screen and (min-width: 1024px) {
+  .article-view #markdownBody:has(.article-opening) {
+    display: flow-root;
+    --outline-width: clamp(14rem, 28vw, 17rem);
+    --outline-gap: 1.6rem;
+    /* Borrow spare space to the left without moving the article's center. */
+    --outline-offset: max(
+      calc((100% - 100vw) / 2 + 2rem),
+      -1 * var(--outline-width) - var(--outline-gap)
+    );
+  }
+  .article-opening {
+    display: contents;
+  }
+  .article-view #markdownBody .article-contents:has(> details[open]) {
+    float: left;
+    /* Keep links above positioned article sections that span the float. */
+    position: relative;
+    z-index: 1;
+    width: var(--outline-width);
+    margin: 0 var(--outline-gap) 1.1rem var(--outline-offset);
+    padding: 0.4rem 0.85rem 0.7rem;
+    border: 1px solid var(--AT-TOC-border-color);
+    background: var(--AT-TOC-background-color);
+  }
+  .article-view #markdownBody .article-contents details > .list-level-1 {
+    columns: auto;
+  }
+  .article-view #markdownBody .article-contents [data-toc-children] {
+    margin-inline-start: 0.35rem;
+    padding-inline-start: 0.6rem;
+  }
+  .article-view #markdownBody .article-contents .contents-supplements {
+    margin-top: 0.55rem;
+    border-top: 1px solid var(--AT-TOC-border-color);
+    padding-top: 0.35rem;
+    gap: 0 0.8rem;
+  }
+  .article-view #markdownBody .article-opening .article-abstract {
+    display: flow-root;
+    width: auto;
+    margin-block: 0 1rem;
+  }
+  .article-view
+    #markdownBody
+    .article-opening:has(details[open]):not(:has(.article-abstract))
+    + .block {
+    margin-top: 0;
+  }
+  .article-view
+    #markdownBody:has(.article-contents details[open])
+    :is(.width-full, .article-ending, .article-record, .footnotes, .references) {
+    clear: left;
+  }
+  /* Keep short lines centered in the space beside the outline. */
+  .reader-narrow
+    .article-view:has(.article-contents details[open])
+    :is(#markdownBody, #markdownBody section.block)
+    > p:not(.float, .width-full) {
+    display: flow-root;
+  }
+  /* Anchor margin notes to the article edge even in narrow reading mode. */
+  .reader-narrow
+    .article-view
+    #markdownBody:has(.article-contents details[open])
+    p.has-margin-note:has(.marginnote.sidenote) {
+    display: block;
+    max-width: none;
+    padding-inline: max(0px, (100% - var(--measure)) / 2);
+  }
+  /* Left margin notes need the gutter to themselves. */
+  .article-view #markdownBody:has(.marginnote.sidenote) {
+    --outline-width: 14rem;
+    --outline-offset: 0px;
   }
 }
 .article-view article > header {

@@ -230,6 +230,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
   resize.observe(body);
+  resize.observe(contents);
   resize.observe(nav);
   update();
 });

@@ -62,7 +62,7 @@ class SourceFileInline(admin.TabularInline):
         if obj.pk and obj.file:
             try:
                 return format_html(
-                    '<a href="{}" target="_blank" rel="noopener">{}</a>',
+                    '<a href="{}?download=1">{}</a>',
                     obj.get_absolute_url(),
                     obj.original_filename or obj.file.name,
                 )

@@ -13,25 +13,29 @@
 {% endblock page-metadata %}
   {% block content %}
   <div id="markdownBody" class="markdownBody{% if post.effective_dropcap_style %} dropcap-{{ post.effective_dropcap_style }}{% endif %}">
-    {% if post.abstract %}
-      <div class="article-abstract" aria-label="Abstract" role="region">
-        {% if post.abstract_html %}{{ post.abstract_html|safe }}{% else %}{{ post.abstract|markdown_abstract }}{% endif %}
+    {% if toc_nodes or post.abstract %}
+      <div class="article-opening">
+        {% if toc_nodes %}
+          <nav class="article-contents" data-toc-root aria-label="Contents">
+            <details open>
+              <summary class="contents-label">Contents</summary>
+              {% include "posts/includes/_toc_list.html" with nodes=toc_sections depth=1 numbered=True %}
+              {% if toc_supplements %}
+                <ul class="contents-supplements" aria-label="Supporting material">
+                  {% for item in toc_supplements %}
+                    <li><a class="decorate-not" href="#{{ item.id }}" id="toc-{{ item.id }}" data-toc-link data-target-id="{{ item.id }}">{{ item.title }}</a></li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
+            </details>
+          </nav>
+        {% endif %}
+        {% if post.abstract %}
+          <div class="article-abstract" aria-label="Abstract" role="region">
+            {% if post.abstract_html %}{{ post.abstract_html|safe }}{% else %}{{ post.abstract|markdown_abstract }}{% endif %}
+          </div>
+        {% endif %}
       </div>
-    {% endif %}
-    {% if toc_nodes %}
-      <nav class="article-contents" data-toc-root aria-label="Contents">
-        <details open>
-          <summary class="contents-label">Contents</summary>
-          {% include "posts/includes/_toc_list.html" with nodes=toc_sections depth=1 numbered=True %}
-          {% if toc_supplements %}
-            <ul class="contents-supplements" aria-label="Supporting material">
-              {% for item in toc_supplements %}
-                <li><a class="decorate-not" href="#{{ item.id }}" id="toc-{{ item.id }}" data-toc-link data-target-id="{{ item.id }}">{{ item.title }}</a></li>
-              {% endfor %}
-            </ul>
-          {% endif %}
-        </details>
-      </nav>
     {% endif %}
     {% if post.content_html_cached %}
       {{ post.content_html_cached|safe }}

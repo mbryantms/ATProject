@@ -173,6 +173,36 @@ async function run(browser) {
   await basic.locator('.find-field button').click();
   await basic.locator('.find-passage').waitFor();
   assert.equal(await basic.locator('.find-title').count(), 2);
+  await basic.goto(origin + '/library/');
+  await basic.evaluate(() => document.fonts.ready);
+  const key = basic.locator('.library-key').first();
+  for (const width of [320, 1040]) {
+    await basic.setViewportSize({ width, height: 760 });
+    await key.evaluate((code) => {
+      const link = code.closest('a');
+      const prefix = document.createElement('span');
+      prefix.style.display = 'inline-block';
+      prefix.style.width = '95%';
+      prefix.textContent = 'Reference.';
+      link.parentElement.replaceChildren(prefix, ' ', link);
+      code.textContent = '@okonkwo2023emergent';
+    });
+    const lines = await key.evaluate((code) => {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      return range.getClientRects().length;
+    });
+    assert.equal(lines, 1, 'Move a citation key intact to the next line');
+    assert.ok(
+      await key.evaluate((code) => {
+        code.textContent = '@' + 'x'.repeat(120);
+        const entry = code.closest('.library-entry');
+        return entry.scrollWidth <= entry.clientWidth + 1;
+      }),
+      'Oversized keys must stay within the reference',
+    );
+  }
+  console.log('Library citation key wrapping passed');
   const article = await page({ hasTouch: true });
   const longTerm = 'Dépôt Légal and accented characters';
   const query = new URLSearchParams({ highlight: longTerm });

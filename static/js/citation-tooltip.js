@@ -17,7 +17,41 @@ import {
   size,
 } from '@floating-ui/dom';
 
+// Archive links also occur in HTML cached before PDF previews were added.
+function addPdfDownloads() {
+  for (const preview of document.querySelectorAll('a.reference-file-link[href]')) {
+    if (
+      preview.origin !== location.origin ||
+      !/\/library\/files\/\d+\.pdf$/.test(preview.pathname)
+    )
+      continue;
+    const url = new URL(preview.href);
+    const size = preview.dataset.fileSize;
+    const suffix = size ? ' · ' + size : '';
+    preview.title = 'Open PDF in a new tab' + suffix;
+    preview.setAttribute(
+      'aria-label',
+      preview.textContent.trim() + ' — ' + preview.title,
+    );
+    preview.removeAttribute('data-link-icon');
+    preview.removeAttribute('data-link-icon-type');
+    const download = document.createElement('a');
+    url.searchParams.set('download', '1');
+    download.href = url.href;
+    download.className = 'reference-download';
+    download.title = 'Download PDF' + suffix;
+    download.setAttribute('aria-label', download.title);
+    download.innerHTML =
+      '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
+    const group = document.createElement('span');
+    group.className = 'reference-pdf';
+    preview.replaceWith(group);
+    group.append(preview, download);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', function () {
+  addPdfDownloads();
   // Single shared tooltip element
   let tooltip = null;
   let activeCleanup = null;

@@ -49,6 +49,75 @@ async function checkArticleType(page) {
   assert.ok(Math.max(...result.widths) - Math.min(...result.widths) < 1);
 }
 
+// A wheel over a wide table should pan its columns but never trap the page.
+async function checkTableScroll(page) {
+  const start = await page.evaluate(() => {
+    const block = document.createElement('div');
+    block.id = 'scroll-test';
+    block.className = 'table-wrapper width-full';
+    block.innerHTML =
+      '<div class="table-scroll-wrapper"><table style="min-width:200vw"><tbody><tr><td style="height:160px">Wide table</td></tr></tbody></table></div>';
+    const body = document.querySelector('#markdownBody');
+    const y = scrollY;
+    body.prepend(block);
+    block.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return y;
+  });
+  const table = page.locator('#scroll-test .table-scroll-wrapper');
+  const position = await table.boundingBox();
+  await page.mouse.move(position.x + position.width / 2, position.y + 75);
+  await page.mouse.wheel(160, 0);
+  await page.waitForFunction(
+    () => document.querySelector('#scroll-test .table-scroll-wrapper').scrollLeft > 0,
+  );
+  const y = await page.evaluate(() => scrollY);
+  await page.mouse.wheel(0, 50);
+  await page.waitForFunction((before) => scrollY > before, y);
+  await page.mouse.wheel(0, -50);
+  await page.waitForFunction((before) => scrollY <= before, y);
+  // Tall tables keep their own vertical scroll until the last row.
+  await table.evaluate((el) => {
+    el.querySelector('td').style.height = '1200.375px';
+    el.scrollTop = el.scrollHeight;
+  });
+  await table.hover();
+  const lastRow = await page.evaluate(() => scrollY);
+  await page.mouse.wheel(0, 60);
+  await page.waitForFunction((before) => scrollY > before, lastRow);
+  await page.evaluate((initial) => {
+    document.querySelector('#scroll-test').remove();
+    window.scrollTo({ top: initial, behavior: 'instant' });
+  }, start);
+}
+
+// The left gutter can also contain a margin note on wide displays.
+async function checkOpeningClearance(page) {
+  const result = await page.locator('.article-opening').evaluate((opening) => {
+    const root = document.documentElement;
+    const originalClasses = root.className;
+    const paragraph = document.createElement('p');
+    paragraph.className = 'has-margin-note';
+    paragraph.innerHTML = '<span class="marginnote sidenote">A note</span>Opening text';
+    const wide = document.createElement('div');
+    wide.className = 'width-full';
+    opening.after(paragraph, wide);
+    root.classList.remove('reader-wide');
+    root.classList.add('reader-narrow');
+    const outline = opening.querySelector('nav').getBoundingClientRect();
+    const note = paragraph.firstChild.getBoundingClientRect();
+    const table = wide.getBoundingClientRect();
+    paragraph.remove();
+    wide.remove();
+    root.className = originalClasses;
+    return {
+      noteClear: note.width > 0 && note.right <= outline.left,
+      wideClear: table.top >= outline.bottom,
+    };
+  });
+  assert.ok(result.noteClear, 'Margin notes must stay clear of the open outline');
+  assert.ok(result.wideClear, 'Full-width blocks must clear the open outline');
+}
+
 // Move a full-width block through the navigator in both directions.
 async function checkNavigatorClearance(page, widget) {
   const box = await widget.boundingBox();
@@ -99,7 +168,7 @@ async function checkNavigatorClearance(page, widget) {
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
-    for (const width of [320, 375, 376, 390, 768, 900, 1440, 1761]) {
+    for (const width of [320, 375, 376, 390, 768, 900, 1024, 1440, 1761]) {
       const touch = width < 500;
       const p = await browser.newPage({
         viewport: { width, height: 780 },
@@ -258,6 +327,23 @@ async function run() {
       if (process.argv[2]) {
         assert.equal(await p.locator('.article-abstract').isVisible(), true);
         const entry = p.locator('#ref-survey');
+        const pdf = entry.locator('.reference-file-link');
+        const download = entry.locator('.reference-download');
+        assert.equal(await pdf.getAttribute('target'), '_blank');
+        assert.match(await pdf.getAttribute('title'), /Open PDF in a new tab · \d/);
+        assert.match(await download.getAttribute('aria-label'), /Download PDF · \d/);
+        assert.equal(
+          await download.getAttribute('href'),
+          (await pdf.evaluate((el) => el.href)) + '?download=1',
+        );
+        assert.ok(await download.isVisible());
+        if (!touch) {
+          await download.hover();
+          assert.equal(
+            await download.evaluate((el) => getComputedStyle(el).backgroundColor),
+            'rgba(0, 0, 0, 0)',
+          );
+        }
         const copy = entry.locator('.copy-citation-button');
         if (!touch) await copy.hover();
         else await copy.focus();
@@ -299,9 +385,27 @@ async function run() {
           await nav.locator('.contents-supplements .section-index').count(),
           0,
         );
+        const abstract = p.locator('.article-abstract');
+        const box = await nav.boundingBox();
+        const intro = await abstract.boundingBox();
+        assert.ok(await nav.locator('details[open]').count());
+        if (width >= 1024) {
+          assert.ok(box.x >= 0 && box.x + box.width < intro.x);
+          assert.ok(Math.abs(box.y - intro.y) < 2);
+          assert.ok(intro.width >= 500);
+        } else {
+          assert.ok(intro.y + intro.height <= box.y);
+        }
+        if (width >= 1761) await checkOpeningClearance(p);
         const summary = nav.locator('summary');
         await summary.click();
         assert.equal(await nav.locator('a').first().isVisible(), false);
+        if (width >= 1024) {
+          const closed = await nav.boundingBox();
+          const expanded = await abstract.boundingBox();
+          assert.ok(closed.y + closed.height <= expanded.y);
+          assert.ok(Math.abs(closed.width - expanded.width) < 2);
+        }
         await summary.press('Enter');
         assert.ok(await nav.locator('a').first().isVisible());
         const child = nav.locator('[data-toc-children] a').first();
@@ -452,6 +556,7 @@ async function run() {
         assert.equal(new URL(p.url()).hash, await link.getAttribute('href'));
       }
       if (process.argv[2]) {
+        if (width === 1440) await checkTableScroll(p);
         // A clipped main element can mask a footer wider than the viewport.
         await p.evaluate(() =>
           window.scrollTo(0, document.documentElement.scrollHeight),
