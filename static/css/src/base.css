@@ -5768,6 +5768,27 @@ figure table.figure-data {
     border: 1px solid var(--AT-TOC-border-color);
     background: var(--AT-TOC-background-color);
   }
+  /* Keep the same toggle under the pointer when the outline folds away. */
+  .article-view #markdownBody .article-contents:has(> details:not([open])) {
+    width: auto;
+    max-width: none;
+    margin: 0 0 0.65rem var(--outline-offset);
+    padding: 0.4rem 0.85rem 0;
+    border: 1px solid transparent;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .article-contents .contents-label::before {
+      transition: transform 150ms ease-out;
+    }
+    .article-contents details[open] > ul {
+      animation: outline-enter 150ms ease-out;
+    }
+    @keyframes outline-enter {
+      from {
+        opacity: 0;
+      }
+    }
+  }
   .article-view #markdownBody .article-contents details > .list-level-1 {
     columns: auto;
   }
@@ -5817,6 +5838,24 @@ figure table.figure-data {
   .article-view #markdownBody:has(.marginnote.sidenote) {
     --outline-width: 14rem;
     --outline-offset: 0px;
+  }
+}
+/* With a free left margin, the closed control fits entirely outside the prose. */
+@media screen and (min-width: 1440px) {
+  .article-view
+    #markdownBody:not(:has(.marginnote.sidenote))
+    .article-contents:has(> details:not([open])) {
+    float: left;
+    position: relative;
+    z-index: 1;
+    width: calc(-1 * var(--outline-offset) - var(--outline-gap));
+    margin-bottom: 0;
+  }
+  .article-view
+    #markdownBody:not(:has(.marginnote.sidenote))
+    .article-opening:has(.article-contents:only-child)
+    + .block {
+    margin-top: 0;
   }
 }
 .article-view article > header {

@@ -129,11 +129,33 @@
   .reading-progress:not([hidden]) {
     display: block;
     top: 8vh;
-    right: calc(50% + var(--AT-body-max-width, 935px) / 2 + 2rem);
-    width: min(15rem, calc((100vw - var(--AT-body-max-width, 935px)) / 2 - 3rem));
+    border: var(--rule);
+    background: var(--AT-TOC-background-color);
+    right: calc(50% + var(--AT-body-max-width, 935px) / 2 + 0.6rem);
+    width: min(17rem, calc((100vw - var(--AT-body-max-width, 935px)) / 2 - 2.6rem));
     max-height: 84vh;
     overflow: auto;
-    padding: 0.35rem;
+    padding: 0.55rem clamp(0.45rem, 5vw - 3.15rem, 0.85rem) 0;
+    opacity: var(--outline-reveal, 1);
+  }
+  .rp-heading {
+    column-gap: 0.35rem;
+    font-size: clamp(0.8rem, 2vw - 0.64rem, 0.94rem);
+  }
+  .rp-percent,
+  .rp-trail span,
+  #section-outline span {
+    white-space: nowrap;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .reading-progress:not([hidden]) {
+      transition: opacity 95ms ease-out;
+    }
+    @starting-style {
+      .reading-progress:not([hidden]) {
+        opacity: 0;
+      }
+    }
   }
 }
 @media screen and (max-width: 649px) {
