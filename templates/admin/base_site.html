@@ -1,0 +1,21 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block responsive %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'css/admin-desk.css' %}" {% csp_nonce_attr %}>
+  <link rel="stylesheet" href="{% static 'css/dist/admin-studio.css' %}" {% csp_nonce_attr %}>
+  {% if has_permission %}
+    <script defer src="{% static 'js/dist/admin-studio.js' %}" {% csp_nonce_attr %}></script>
+    {% if request.GET.studio == "0" and not is_popup %}
+      <script defer src="{% static 'js/admin-desk.js' %}" {% csp_nonce_attr %}></script>
+    {% endif %}
+  {% endif %}
+{% endblock %}
+
+{% block nav-global %}
+  {{ block.super }}
+  {% if has_permission and not is_popup %}
+    <div id="studio-navigation"></div>
+    <template id="studio-links">{% include "admin/desk_groups.html" with apps=available_apps %}</template>
+  {% endif %}
+{% endblock %}

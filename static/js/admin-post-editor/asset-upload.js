@@ -10,6 +10,7 @@
  * engage when actual files are present.
  */
 
+import { sendUpload } from './upload-progress.js';
 import { EditorView } from '@codemirror/view';
 
 let placeholderCounter = 0;
@@ -27,7 +28,7 @@ function showUploadError(message) {
   notice.style.cssText =
     'position:fixed;bottom:1em;right:1em;z-index:10000;max-width:24em;' +
     'padding:0.6em 1em;border-radius:4px;font-size:13px;cursor:pointer;' +
-    'background:var(--message-error-bg, #ba2121);color:#fff;';
+    'background:var(--message-error-bg);color:var(--error-fg);';
   notice.addEventListener('click', () => notice.remove());
   document.body.appendChild(notice);
   setTimeout(() => notice.remove(), 8000);
@@ -41,12 +42,7 @@ async function uploadFile(url, file, getOwnerId, getOwnerType) {
   if (ownerId) form.append('object_id', ownerId);
   if (ownerType) form.append('owner_type', ownerType);
 
-  const res = await fetch(url, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'X-CSRFToken': csrfToken() },
-    body: form,
-  });
+  const res = await sendUpload(url, form, csrfToken(), file.name);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `upload failed (HTTP ${res.status})`);
@@ -76,6 +72,9 @@ function handleFiles(view, files, from, to, url, getOwnerId, getOwnerType) {
     changes: { from, to, insert: placeholders.join('\n') },
   });
 
+  const textarea = document.querySelector('textarea[data-cm-markdown-editor]');
+  textarea.dataset.uploading =
+    Number(textarea.dataset.uploading || 0) + accepted.length;
   accepted.forEach((file, i) => {
     uploadFile(url, file, getOwnerId, getOwnerType)
       .then((data) => {
@@ -84,6 +83,9 @@ function handleFiles(view, files, from, to, url, getOwnerId, getOwnerType) {
       .catch((err) => {
         replacePlaceholder(view, placeholders[i], '');
         showUploadError(`${file.name}: ${err.message}`);
+      })
+      .finally(() => {
+        textarea.dataset.uploading = Number(textarea.dataset.uploading) - 1;
       });
   });
   return true;

@@ -1,0 +1,37 @@
+{% extends "admin/engine/post/change_form.html" %}
+{% block form_top %}
+  {{ block.super }}
+  <div id="studio-root" data-classic="{{ request.path }}{% querystring studio='0' workspace=None %}"></div>
+  <a href="{{ request.path }}{% querystring studio='0' workspace=None %}" class="studio-fallback">Use the classic editor</a>
+{% endblock %}
+{% block field_sets %}
+  {# The native fields remain in the form, including when scripting is unavailable. #}
+  <div id="studio-widgets">
+    <button type="button" class="studio-help" data-md-helper-open title="Search the full Markdown reference (Ctrl or Command + /)">
+      <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 7a6 6 0 0 0-5-3H2v15h5a6 6 0 0 1 5 2 6 6 0 0 1 5-2h5V4h-5a6 6 0 0 0-5 3v14"/></svg>
+      Markdown<span> help</span>
+    </button>
+    {% for fieldset in adminform %}
+      {% for line in fieldset %}
+        {% for item in line %}
+          {% with field=item.field %}
+            {% if field.name != 'asset_markdown_reference_helper' and field.name != 'markdown_cheatsheet' %}
+              <div data-django-field="{{ field.name }}" class="field-{{ field.name }}">
+                {{ item.label_tag }}
+                {% if item.is_readonly %}
+                  <div class="readonly">{{ item.contents }}</div>
+                {% else %}
+                  {{ item.errors }}
+                  {{ field }}
+                {% endif %}
+                {% if field.help_text %}
+                  <div class="help" {% if field.id_for_label %}id="{{ field.id_for_label }}_helptext"{% endif %}>{{ field.help_text|safe }}</div>
+                {% endif %}
+              </div>
+            {% endif %}
+          {% endwith %}
+        {% endfor %}
+      {% endfor %}
+    {% endfor %}
+  </div>
+{% endblock %}

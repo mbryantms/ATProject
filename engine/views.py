@@ -376,6 +376,15 @@ class TagArchiveView(SEOContextMixin, TemplateView):
         try:
             Tag.objects.get(slug=slug, is_active=True)
         except Tag.DoesNotExist:
+            from engine.models import TopicRedirect
+
+            previous = (
+                TopicRedirect.objects.filter(slug=slug, tag__is_active=True)
+                .select_related("tag")
+                .first()
+            )
+            if previous:
+                return redirect(previous.tag, permanent=True)
             # Not a canonical tag - check if it's an alias
             try:
                 alias = TagAlias.objects.select_related("tag").get(
@@ -557,6 +566,18 @@ class CategoryArchiveView(SEOContextMixin, TemplateView):
     """
 
     template_name = "posts/category_archive.html"
+
+    def get(self, request, *args, **kwargs):
+        from engine.models import TopicRedirect
+
+        previous = (
+            TopicRedirect.objects.filter(slug=kwargs["slug"], category__isnull=False)
+            .select_related("category")
+            .first()
+        )
+        if previous:
+            return redirect(previous.category, permanent=True)
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1280,6 +1301,17 @@ def source_download(request, pk, extension):
 def source_detail(request, key):
     from django.shortcuts import get_object_or_404
 
+    from engine.models import CitationAlias
+
+    target = (
+        CitationAlias.objects.filter(
+            key=key, source__in=Source.objects.cited_publicly()
+        )
+        .values_list("source__citation_key", flat=True)
+        .first()
+    )
+    if target:
+        return redirect("source-detail", key=target, permanent=True)
     source = get_object_or_404(Source.objects.cited_publicly(), citation_key=key)
     citations = (
         source.post_citations.filter(live_posts("post__"))

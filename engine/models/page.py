@@ -7,6 +7,7 @@ stored in the database. Can also store configuration like featured tags.
 
 from functools import cached_property
 
+from django.conf import settings
 from django.db import models
 
 from engine.markdown import dropcaps
@@ -178,6 +179,20 @@ class Page(TimeStampedModel):
                 "category"
             ).order_by("order")
         ]
+
+
+class PageWorkingCopy(models.Model):
+    """Unpublished form state for an active page, including its inline rows."""
+
+    page = models.OneToOneField(
+        Page, primary_key=True, on_delete=models.CASCADE, related_name="working_copy"
+    )
+    editor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    base = models.CharField(max_length=128)
+    fields = models.JSONField(default=dict)
 
 
 class PageFeaturedTag(models.Model):

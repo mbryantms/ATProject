@@ -131,6 +131,8 @@ def flag_source_url_for_archival(sender, instance, **kwargs):
         instance.archive_consent = False
         instance.url_archive = ""
         instance.url_status = "unchecked"
+        instance.url_last_checked = None
+        instance.url_check_count = 0
     instance._url_needs_archival = instance.archive_consent and (
         not old or not old["archive_consent"]
     )

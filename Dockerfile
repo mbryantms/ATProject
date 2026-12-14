@@ -17,6 +17,7 @@ RUN cd engine/bibliography && npm ci --omit=dev
 
 # Copy source files needed for frontend build
 COPY static/ static/
+COPY frontend/ frontend/
 COPY postcss.config.mjs ./
 
 # Build CSS and JS

@@ -15,6 +15,7 @@ from django.utils.html import format_html
 from engine.icons import icon_html
 from engine.models import Category, Series, Tag, TagAlias
 
+from .consolidate import TopicTools
 from .display import admin_change_link, admin_changelist_link, muted
 from .widgets import ColorInput, GlyphPickerInput
 
@@ -35,7 +36,7 @@ class TagAliasInline(admin.TabularInline):
 # Tag Admin
 # --------------------------
 @admin.register(Tag)
-class TagAdmin(admin.ModelAdmin):
+class TagAdmin(TopicTools, admin.ModelAdmin):
     class Media:
         css = {"all": ("css/admin-common.css",)}
 
@@ -70,6 +71,7 @@ class TagAdmin(admin.ModelAdmin):
     autocomplete_fields = ("parent",)
     list_per_page = 50
     actions = [
+        "merge_topics",
         "activate_tags",
         "deactivate_tags",
         "update_usage_counts",
@@ -213,7 +215,7 @@ class TagAdmin(admin.ModelAdmin):
         return format_html('<span title="{}">{}</span>', tooltip, count)
 
     # Bulk actions
-    @admin.action(description="Activate selected tags")
+    @admin.action(permissions=["change"], description="Activate selected tags")
     def activate_tags(self, request, queryset):
         """Bulk activate tags."""
         updated = queryset.update(is_active=True)
@@ -223,7 +225,7 @@ class TagAdmin(admin.ModelAdmin):
             level=messages.SUCCESS,
         )
 
-    @admin.action(description="Deactivate selected tags")
+    @admin.action(permissions=["change"], description="Deactivate selected tags")
     def deactivate_tags(self, request, queryset):
         """Bulk deactivate tags."""
         updated = queryset.update(is_active=False)
@@ -233,7 +235,7 @@ class TagAdmin(admin.ModelAdmin):
             level=messages.WARNING,
         )
 
-    @admin.action(description="Update usage counts")
+    @admin.action(permissions=["change"], description="Update usage counts")
     def update_usage_counts(self, request, queryset):
         """Recalculate usage counts for selected tags in bulk."""
         from django.db.models import Count
@@ -252,7 +254,7 @@ class TagAdmin(admin.ModelAdmin):
             level=messages.SUCCESS,
         )
 
-    @admin.action(description="Export selected tags to CSV")
+    @admin.action(permissions=["view"], description="Export selected tags to CSV")
     def export_tags_csv(self, request, queryset):
         """Export selected tags to CSV file."""
         response = HttpResponse(content_type="text/csv")
@@ -338,7 +340,9 @@ class TagAliasAdmin(admin.ModelAdmin):
 # Category Admin
 # --------------------------
 @admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):
+class CategoryAdmin(TopicTools, admin.ModelAdmin):
+    actions = ["merge_topics"]
+
     list_display = ("name", "slug", "parent", "post_count", "created_at", "updated_at")
     list_filter = ("parent",)
     search_fields = ("name", "description")

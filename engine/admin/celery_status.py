@@ -247,7 +247,9 @@ def _install_urls_once() -> None:
     original_get_urls = admin.site.get_urls
 
     def patched_get_urls():
-        custom = [
+        from .operations import operation_urls
+
+        custom = operation_urls(admin.site) + [
             path(
                 "celery-status/",
                 admin.site.admin_view(celery_status_view),

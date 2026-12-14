@@ -116,15 +116,15 @@ class PageAdminMarkdownTests(TestCase):
         # The preview view caches renders in the shared cache (Redis locally),
         # which outlives the test database. Clear this class's entries so a
         # previous run cannot satisfy a preview from cache and skip the render.
-        import hashlib
+        from django.test import override_settings
 
-        from django.core.cache import cache
-
-        for content in ("Preview", "![Diagram](@diagram)"):
-            digest = hashlib.sha256(
-                f"page:{self.page.pk}:0:{content}".encode()
-            ).hexdigest()
-            cache.delete(f"admin-preview:{digest}")
+        cache = override_settings(
+            CACHES={
+                "default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}
+            }
+        )
+        cache.enable()
+        self.addCleanup(cache.disable)
 
     def test_change_form_has_shared_markdown_authoring_helpers(self):
         response = self.client.get(

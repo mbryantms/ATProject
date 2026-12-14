@@ -1,0 +1,5 @@
+{% if rows.has_other_pages %}<nav class="op-tools">
+{% if rows.has_previous %}<a href="?page={{ rows.previous_page_number }}&amp;show={{ mode|urlencode }}">Previous</a>{% endif %}
+<span>{{ rows.number }} of {{ rows.paginator.num_pages }}</span>
+{% if rows.has_next %}<a href="?page={{ rows.next_page_number }}&amp;show={{ mode|urlencode }}">Next</a>{% endif %}
+</nav>{% endif %}

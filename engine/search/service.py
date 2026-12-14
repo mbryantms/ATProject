@@ -66,7 +66,13 @@ def boost(*conditions):
 def identity(term):
     key = term.removeprefix("@")
     doi = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", term, flags=re.I)
-    return Q(citation_key__iexact=key) | Q(doi__iexact=doi, doi__gt="")
+    from engine.models import CitationAlias
+
+    return (
+        Q(citation_key__iexact=key)
+        | Q(doi__iexact=doi, doi__gt="")
+        | Q(pk__in=CitationAlias.objects.filter(key__iexact=key).values("source_id"))
+    )
 
 
 def match_sources(qs, term):

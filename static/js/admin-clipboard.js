@@ -1,44 +1,43 @@
-// Shared admin clipboard behavior.
-//
-// Delegated click handling for copy affordances, loaded via ModelAdmin.Media on
-// the admins that use them (Post, Asset). Uses data attributes instead of inline
-// onclick handlers, which the site's nonce-based CSP blocks — so the copy
-// buttons actually work in production.
-//
-//   <button class="mk-copy-btn" data-clipboard-text="...">Copy</button>
-//   <div class="mk-asset-card" data-ref="...">…</div>   (whole card copies data-ref)
-(function () {
+// One copy path for the library, picker, references and attachment inlines.
+(() => {
   if (window.__mkClipboardBound) return;
   window.__mkClipboardBound = true;
-
-  function flash(el, activeText) {
-    var orig = el.textContent;
-    if (activeText) el.textContent = activeText;
-    el.classList.add('mk-copied');
-    setTimeout(function () {
-      if (activeText) el.textContent = orig;
-      el.classList.remove('mk-copied');
-    }, 2000);
-  }
-
-  document.addEventListener('click', function (e) {
-    var btn = e.target.closest('[data-clipboard-text]');
-    if (btn) {
-      e.preventDefault();
-      var text = btn.getAttribute('data-clipboard-text');
-      if (text && text !== '-' && navigator.clipboard) {
-        navigator.clipboard.writeText(text).then(function () {
-          flash(btn, '✓ Copied');
-        });
-      }
+  const cards = '.mk-asset-card[data-ref]';
+  document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll(cards).forEach((card) => {
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      card.setAttribute('aria-label', 'Copy ' + card.dataset.ref);
+    });
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.target.matches(cards) && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      event.target.click();
+    }
+  });
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-clipboard-text],' + cards);
+    if (!button) return;
+    event.preventDefault();
+    const text = button.dataset.clipboardText || button.dataset.ref;
+    if (!text || text === '-' || button.classList.contains('mk-copied')) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      window.prompt('Select and copy this reference', text);
       return;
     }
-    var card = e.target.closest('.mk-asset-card[data-ref]');
-    if (card && navigator.clipboard) {
-      var ref = card.getAttribute('data-ref');
-      navigator.clipboard.writeText(ref).then(function () {
-        flash(card, null);
-      });
-    }
+    const message = document.createElement('span');
+    message.setAttribute('role', 'status');
+    message.textContent = 'Copied';
+    const content = Array.from(button.childNodes);
+    button.classList.add('mk-copied');
+    if (button.matches(cards)) button.append(message);
+    else button.replaceChildren(message);
+    setTimeout(() => {
+      button.classList.remove('mk-copied');
+      button.replaceChildren(...content);
+    }, 1500);
   });
 })();

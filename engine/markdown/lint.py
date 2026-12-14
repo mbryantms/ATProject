@@ -241,10 +241,9 @@ def _lint_assets(content, post_assets):
     return findings
 
 
-def _lint_citations(content):
+def citation_positions(content):
     if "@" not in content:
         return []
-    from engine.models import Source
 
     # Positions to skip: fenced/inline code and asset-ref link targets.
     stripped = []
@@ -272,6 +271,13 @@ def _lint_citations(content):
         key = m.group(1).rstrip(".")
         found.append((key, m.start(), m.start(1) + len(key)))
 
+    return list(dict.fromkeys(found))
+
+
+def _lint_citations(content):
+    from engine.models import CitationAlias, Source
+
+    found = citation_positions(content)
     if not found:
         return []
     keys = {k for k, _, _ in found}
@@ -280,6 +286,13 @@ def _lint_citations(content):
             "citation_key", flat=True
         )
     )
+    missing = keys - known
+    if missing:
+        known.update(
+            CitationAlias.objects.filter(
+                key__in=missing, source__is_deleted=False
+            ).values_list("key", flat=True)
+        )
     return [
         LintFinding(
             kind="citation",
@@ -293,14 +306,27 @@ def _lint_citations(content):
     ]
 
 
+def internal_link_matches(content):
+    for pattern in _CODE_SPAN_PATTERNS:
+        content = re.sub(pattern, lambda m: " " * len(m.group()), content)
+    return list(_INTERNAL_LINK_RE.finditer(content))
+
+
 def _lint_internal_links(content):
-    matches = list(_INTERNAL_LINK_RE.finditer(content))
+    matches = internal_link_matches(content)
     if not matches:
         return []
     from engine.models import Post
 
     slugs = {m.group(1) for m in matches}
-    known = set(Post.all_objects.filter(slug__in=slugs).values_list("slug", flat=True))
+    from engine.models import PostSlugHistory
+
+    known = set(Post.objects.filter(slug__in=slugs).values_list("slug", flat=True))
+    known.update(
+        PostSlugHistory.objects.filter(
+            old_slug__in=slugs, post__is_deleted=False
+        ).values_list("old_slug", flat=True)
+    )
     return [
         LintFinding(
             kind="link",

@@ -65,7 +65,33 @@ class TagManager(models.Manager):
             return tag, True
 
 
-class Tag(TimeStampedModel, UniqueSlugMixin):
+class RedirectAwareSlug(UniqueSlugMixin):
+    def reserved(self, slug):
+        from .desk import TopicRedirect
+
+        kind = self._meta.model_name
+        return (
+            TopicRedirect.objects.filter(slug=slug, **{kind + "__isnull": False})
+            .exclude(**{kind + "_id": self.pk})
+            .exists()
+        )
+
+    def _unique_slug(self, base):
+        slug = super()._unique_slug(base)
+        n = 2
+        while self.reserved(slug):
+            slug = super()._unique_slug(f"{base}-{n}")
+            n += 1
+        return slug
+
+    def check_redirect(self):
+        if self.slug and self.reserved(self.slug):
+            raise ValidationError(
+                {"slug": "This URL already redirects to a different topic."}
+            )
+
+
+class Tag(TimeStampedModel, RedirectAwareSlug):
     """
     Hierarchical tagging system with namespaces, aliases, and rich metadata.
 
@@ -246,6 +272,7 @@ class Tag(TimeStampedModel, UniqueSlugMixin):
         """Validate tag data."""
         super().clean()
 
+        self.check_redirect()
         # Prevent circular parent relationships
         if self.parent:
             current = self.parent
@@ -406,7 +433,7 @@ class TagAlias(TimeStampedModel, UniqueSlugMixin):
             )
 
 
-class Category(TimeStampedModel, UniqueSlugMixin):
+class Category(TimeStampedModel, RedirectAwareSlug):
     """Hierarchical category (optional parent)."""
 
     name = models.CharField(max_length=64, unique=True)
@@ -423,6 +450,19 @@ class Category(TimeStampedModel, UniqueSlugMixin):
     class Meta:
         ordering = ["name"]
         verbose_name_plural = "categories"
+
+    def clean(self):
+        super().clean()
+        self.check_redirect()
+        current = self.parent
+        visited = {self.pk}
+        while current:
+            if current.pk in visited:
+                raise ValidationError(
+                    {"parent": "Choose a parent outside this branch."}
+                )
+            visited.add(current.pk)
+            current = current.parent
 
     def __str__(self) -> str:
         return self.name

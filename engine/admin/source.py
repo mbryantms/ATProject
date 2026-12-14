@@ -5,16 +5,21 @@ Provides a rich interface for managing the source library with organized
 fieldsets, custom display methods, search, and filtering.
 """
 
+from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
-from django.db.models import Count
+from django.db.models import BooleanField, Count, Exists, FileField, OuterRef, Q, Value
 from django.http import HttpResponseRedirect
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
-from engine.models import Source, SourceFile, UrlStatus
+from engine.models import SiteSettings, Source, SourceFile, UrlStatus
+from engine.publication import live_posts
 
+from .consolidate import consolidate
 from .display import admin_change_link, mk_pill, muted
 from .mixins import SoftDeleteAdminMixin
+from .research import existing, identify, normalized, search_sources
 
 
 class CitedFilter(admin.SimpleListFilter):
@@ -34,41 +39,216 @@ class CitedFilter(admin.SimpleListFilter):
         return queryset
 
 
-class SourceFileInline(admin.TabularInline):
+def duplicate_candidates():
+    from django.db.models.functions import Lower, Trim
+
+    library = normalized(Source.objects.all()).annotate(
+        _title=Lower(Trim("title")),
+        _url=Trim("url"),
+        _id=Lower("_doi"),
+        _book=Lower("_isbn"),
+    )
+    matches = Q()
+    for field in ("_title", "_url", "_id", "_book"):
+        repeated = (
+            library.order_by()
+            .exclude(**{field: ""})
+            .values(field)
+            .annotate(n=Count("pk"))
+            .filter(n__gt=1)
+            .values(field)
+        )
+        matches |= Q(**{field + "__in": repeated})
+    return library.filter(matches)
+
+
+def review_sources(active, mode):
+    if mode == "duplicates":
+        return active.filter(pk__in=duplicate_candidates().values("pk"))
+    if mode == "broken":
+        return active.filter(url_status=UrlStatus.BROKEN)
+    if mode == "conflicts":
+        return active.filter(proposal__isnull=False)
+    if mode == "details":
+        return active.filter(
+            Q(authors=[]) | Q(issued_date__isnull=True) | Q(issued_date={})
+        )
+    raise ValueError("Unrecognized review filter")
+
+
+class ReviewFilter(admin.SimpleListFilter):
+    title = "Research review"
+    parameter_name = "review"
+
+    def lookups(self, request, model_admin):
+        return (
+            ("duplicates", "Possible duplicates"),
+            ("conflicts", "Zotero conflicts"),
+            ("broken", "Broken links"),
+            ("details", "Missing author or date"),
+            ("due", "URL check due · 7 days"),
+            ("links", "Broken or redirected"),
+            ("waiting", "Sharing allowed without a live citation"),
+            ("legacy", "Legacy file location"),
+        )
+
+    def queryset(self, request, queryset):
+        from engine.bibliography.link_checker import models_Q_unchecked_or_stale
+
+        mode = self.value()
+        if not mode:
+            return queryset
+        active = queryset.filter(is_deleted=False)
+        if mode in ("duplicates", "broken", "details", "conflicts"):
+            return review_sources(active, mode)
+        if mode == "due":
+            return active.exclude(url="").filter(
+                models_Q_unchecked_or_stale(timezone.now() - timezone.timedelta(days=7))
+            )
+        if mode == "links":
+            return active.filter(url_status__in=[UrlStatus.BROKEN, UrlStatus.REDIRECT])
+        if mode in ("waiting", "legacy"):
+            files = SourceFile.objects.filter(source_id=OuterRef("pk")).exclude(file="")
+            if mode == "waiting":
+                return active.filter(Exists(files.filter(is_public=True))).exclude(
+                    pk__in=Source.objects.cited_publicly()
+                )
+            return active.filter(Exists(files.exclude(file__startswith="research/")))
+        return queryset
+
+
+class SourceForm(forms.ModelForm):
+    distinct_work = forms.BooleanField(
+        required=False,
+        label="Separate work with a shared identifier",
+        help_text="Use only after reviewing a match, for example for separate chapters in one book.",
+    )
+
+    class Meta:
+        model = Source
+        fields = "__all__"
+        help_texts = {
+            "archive_consent": "Allow external Wayback submission of this public URL. Requires site opt-in and a live public citation. Changing the URL resets consent. File sharing is separate.",
+            "abstract": "Searchable and included in citation metadata. Keep private observations in Note.",
+        }
+
+    def clean(self):
+        data = super().clean()
+        for field in ("doi", "isbn", "url"):
+            raw = data.get(field)
+            if not raw or (self.instance.pk and raw == getattr(self.instance, field)):
+                continue
+            kind, value = identify(raw)
+            if kind == field or (field == "url" and kind == "doi"):
+                if kind == field:
+                    data[field] = value
+                if data.get("distinct_work"):
+                    continue
+                found = existing(kind, value)
+                if found and found.pk != self.instance.pk:
+                    self.add_error(
+                        field,
+                        f"Already in Sources as @{found.citation_key}. Review that record before adding another.",
+                    )
+        return data
+
+
+class SourceFileInline(admin.StackedInline):
     """Archived files for a source — upload, label, and visibility control."""
 
     model = SourceFile
-    extra = 1
+    template = "admin/engine/source/files.html"
+    view_on_site = False
+    extra = 0
+    verbose_name = "research file"
+    verbose_name_plural = "Research files"
+    # Do not invoke the storage URL or expose an object key in a clearable widget.
+    formfield_overrides = {FileField: {"widget": forms.FileInput}}
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                _can_open=Value(
+                    request.user.has_perm("engine.view_sourcefile"),
+                    output_field=BooleanField(),
+                ),
+                _live=Exists(
+                    Source.objects.cited_publicly().filter(pk=OuterRef("source_id"))
+                ),
+                _shared=Exists(
+                    SourceFile.objects.filter(file=OuterRef("file")).exclude(
+                        pk=OuterRef("pk")
+                    )
+                ),
+            )
+        )
+
     fields = (
-        "file",
         "download_link",
+        "reader_access",
+        "archive_info",
         "kind",
-        "label",
-        "is_public",
         "provenance",
         "size_display",
         "sha256_short",
+        "file",
+        "label",
+        "is_public",
     )
     readonly_fields = (
         "download_link",
+        "reader_access",
+        "archive_info",
         "kind",
         "provenance",
         "size_display",
         "sha256_short",
     )
 
-    @admin.display(description="Download")
+    @admin.display(description="Access file")
     def download_link(self, obj):
-        if obj.pk and obj.file:
-            try:
-                return format_html(
-                    '<a href="{}?download=1">{}</a>',
-                    obj.get_absolute_url(),
-                    obj.original_filename or obj.file.name,
-                )
-            except ValueError:
-                pass
-        return "—"
+        if (
+            not obj.pk
+            or not obj.file
+            or obj.source.is_deleted
+            or not (obj._can_open or (obj.is_public and obj._live))
+        ):
+            return "—"
+        url = obj.get_absolute_url()
+        preview = (
+            format_html(
+                '<a href="{}" target="_blank" rel="noopener">Preview PDF</a> · ', url
+            )
+            if obj.extension == "pdf" and obj.kind == "pdf"
+            else ""
+        )
+        return format_html('{}<a href="{}?download=1">Download</a>', preview, url)
+
+    @admin.display(description="Reader access · saved")
+    def reader_access(self, obj):
+        if not obj.pk or not obj.is_public or obj.source.is_deleted:
+            return "Private"
+        return (
+            "Public via live citation"
+            if obj._live
+            else "Allowed · waiting for live citation"
+        )
+
+    @admin.display(description="Storage and indexing")
+    def archive_info(self, obj):
+        if not obj.pk or not obj.file:
+            return "Private archive on upload"
+        location = (
+            "Private archive"
+            if obj.file.name.startswith("research/")
+            else "Legacy location · review access"
+        )
+        text = "Text extracted" if obj.extracted_text else "No extracted text yet"
+        return " · ".join(
+            [location, text, "Shared copy" if obj._shared else "Single copy"]
+        )
 
     @admin.display(description="Size")
     def size_display(self, obj):
@@ -90,9 +270,47 @@ class SourceFileInline(admin.TabularInline):
 @admin.register(Source)
 class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     class Media:
+        js = ("js/admin-source.js", "js/admin-clipboard.js")
         css = {"all": ("css/admin-common.css",)}
 
+    form = SourceForm
     inlines = [SourceFileInline]
+
+    def get_fieldsets(self, request, obj=None):
+        sections = super().get_fieldsets(request, obj)
+        if self.has_change_permission(request, obj) or (
+            not obj and self.has_add_permission(request)
+        ):
+            return sections
+        return [
+            (
+                title,
+                {
+                    **options,
+                    "fields": tuple(
+                        name for name in options["fields"] if name != "distinct_work"
+                    ),
+                },
+            )
+            for title, options in sections
+        ]
+
+    def get_readonly_fields(self, request, obj=None):
+        return self.readonly_fields + (("citation_key",) if obj else ())
+
+    def get_search_results(self, request, queryset, search_term):
+        if request.resolver_match and request.resolver_match.url_name == "autocomplete":
+            queryset = queryset.filter(is_deleted=False)
+        return search_sources(
+            queryset, search_term, ranked="o" not in request.GET
+        ), False
+
+    def render_change_form(self, request, context, *args, **kwargs):
+        context["archive_ready"] = settings.TESTING or bool(
+            settings.PRIVATE_ARCHIVE_BUCKET
+            and settings.PRIVATE_ARCHIVE_BUCKET != settings.AWS_STORAGE_BUCKET_NAME
+        )
+        return super().render_change_form(request, context, *args, **kwargs)
 
     change_form_template = "admin/engine/source/change_form.html"
 
@@ -107,11 +325,12 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "is_deleted",
         "created_at",
     )
-    list_display_links = ("citation_key_display",)
+    list_display_links = ("title_truncated",)
     list_filter = (
         "source_type",
         "url_status",
         CitedFilter,
+        ReviewFilter,
         "is_deleted",
         "created_at",
     )
@@ -120,12 +339,16 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "title",
         "doi",
         "isbn",
+        "authors",
         "url",
         "abstract",
     )
+    search_help_text = "Search title, name, organization, year, key, DOI, ISBN, URL, venue or abstract."
     ordering = ("-created_at",)
     list_per_page = 50
     actions = [
+        "rename_key",
+        "merge_sources",
         "soft_delete_selected",
         "restore_selected",
         "fetch_metadata_from_doi",
@@ -139,7 +362,7 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "Identity",
             {
                 "fields": ("citation_key", "source_type", "title"),
-                "description": "Citation key is auto-generated if left blank.",
+                "description": "Leave the key blank to generate one. Saved keys stay fixed to protect existing citations.",
             },
         ),
         (
@@ -174,13 +397,14 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         (
             "Identifiers",
             {
-                "fields": ("doi", "isbn", "issn", "pmid", "url"),
+                "fields": ("doi", "isbn", "issn", "pmid", "url", "distinct_work"),
+                "description": "Lookup contacts Crossref, Open Library or the URL you enter. Review proposed fields before saving.",
             },
         ),
         (
             "Content",
             {
-                "fields": ("abstract", "language", "note", "archive_consent"),
+                "fields": ("abstract", "language", "note"),
                 "classes": ("collapse",),
             },
         ),
@@ -188,14 +412,15 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "Citations",
             {
                 "fields": ("cited_in_posts",),
-                "description": "Posts whose content cites this source "
-                "(derived from [@key] references).",
+                "description": "Saved post citations count each article once. Further reading is curated separately.",
             },
         ),
         (
             "URL Health",
             {
+                "description": "Check redirected links and replace broken URLs or provide an archived alternative. A failed check may also mean a blocked request or timeout.",
                 "fields": (
+                    "archive_consent",
                     "url_status",
                     "url_last_checked",
                     "url_check_count",
@@ -207,7 +432,13 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         (
             "Zotero",
             {
-                "fields": ("zotero_key", "zotero_version", "zotero_raw"),
+                "description": "A Zotero key links this record to an imported item. Review local corrections before running a bulk re-import.",
+                "fields": (
+                    "zotero_connection",
+                    "zotero_key",
+                    "zotero_version",
+                    "zotero_raw",
+                ),
                 "classes": ("collapse",),
             },
         ),
@@ -229,6 +460,7 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "url_check_count",
         "zotero_version",
         "zotero_raw",
+        "zotero_connection",
     )
 
     def get_queryset(self, request):
@@ -240,6 +472,23 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     # -- Custom display methods --
 
+    @admin.display(description="Library sync")
+    def zotero_connection(self, obj):
+        settings_row = (
+            SiteSettings.objects.filter(pk=1)
+            .only("zotero_library_id", "zotero_api_key", "zotero_last_sync_at")
+            .first()
+        )
+        if not settings_row or not (
+            settings_row.zotero_library_id and settings_row.zotero_api_key
+        ):
+            return "No library configured"
+        if not settings_row.zotero_last_sync_at:
+            return "Configured · no recorded sync"
+        return "Last library sync · " + timezone.localtime(
+            settings_row.zotero_last_sync_at
+        ).strftime("%b %d, %Y %H:%M %Z")
+
     @admin.display(description="Cited", ordering="_cited_count")
     def cited_count_display(self, obj):
         count = getattr(obj, "_cited_count", None)
@@ -249,32 +498,63 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     @admin.display(description="Cited in")
     def cited_in_posts(self, obj):
-        """Linked list of posts citing this source, with their status."""
         if not obj or not obj.pk:
             return muted("Save the source first.")
-        citations = obj.post_citations.select_related("post").order_by("post__title")
-        if not citations:
-            return muted("Not cited in any post yet.")
-        rows = format_html_join(
-            "",
-            '<li style="margin-bottom:2px;">{} {}</li>',
-            (
+
+        def group(title, entries):
+            rows = format_html_join(
+                "",
+                "<li>{} {}</li>",
                 (
-                    admin_change_link(pc.post, pc.post.title),
-                    mk_pill(
-                        pc.post.get_status_display(),
-                        "success" if pc.post.status == "published" else "muted",
-                        size="sm",
-                    ),
-                )
-                for pc in citations
-            ),
+                    (
+                        admin_change_link(item, item.title),
+                        mk_pill(
+                            status,
+                            "success" if status == "Live" else "muted",
+                            size="sm",
+                        ),
+                    )
+                    for item, status in entries
+                ),
+            )
+            return (
+                format_html("<strong>{}</strong><ul>{}</ul>", title, rows)
+                if rows
+                else ""
+            )
+
+        def posts(relation):
+            for row in (
+                relation.select_related("post")
+                .annotate(is_live=live_posts("post__"))
+                .order_by("post__title")
+            ):
+                post = row.post
+                status = "Deleted" if post.is_deleted else post.get_status_display()
+                if status == "Published":
+                    status = "Published · not public now"
+                yield post, "Live" if row.is_live else status
+
+        recommendations = list(posts(obj.further_reading_entries))
+        recommendations.extend(
+            (row.page, "Active page" if row.page.is_active else "Inactive page")
+            for row in obj.page_further_reading_entries.select_related("page")
         )
-        return format_html('<ul style="margin:0;padding-left:1.2em;">{}</ul>', rows)
+        cited = list(posts(obj.post_citations))
+        return format_html(
+            "{}{}",
+            group(f"Cited in posts ({len(cited)})", cited)
+            or muted("Not cited in any post yet."),
+            group("Further reading", recommendations),
+        )
 
     @admin.display(description="Key", ordering="citation_key")
     def citation_key_display(self, obj):
-        return format_html("<code>{}</code>", obj.citation_key)
+        return format_html(
+            '<code>{}</code> <button type="button" class="mk-copy-btn" data-clipboard-text="[@{}]">Copy</button>',
+            obj.citation_key,
+            obj.citation_key,
+        )
 
     @admin.display(description="Title", ordering="title")
     def title_truncated(self, obj):
@@ -316,7 +596,7 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     # -- Per-object change-form buttons --
 
     def response_change(self, request, obj):
-        """Handle the extra change-form buttons (fetch metadata / check URL).
+        """Support old save-and-fetch submissions and explicit Save and check URL.
 
         These run synchronously so the author sees fields fill in on the
         reload — unlike the bulk changelist actions, which queue on Celery.
@@ -398,6 +678,29 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         )
         return HttpResponseRedirect(request.path)
 
+    def has_change_permission(self, request, obj=None):
+        return not (obj and obj.merged_into_id) and super().has_change_permission(
+            request, obj
+        )
+
+    @admin.action(description="Restore selected from trash", permissions=["change"])
+    def restore_selected(self, request, queryset):
+        return super().restore_selected(
+            request, queryset.filter(merged_into__isnull=True)
+        )
+
+    @admin.action(
+        description="Merge two sources · review impact", permissions=["change"]
+    )
+    def merge_sources(self, request, queryset):
+        return consolidate(self, request, queryset, "merge_sources")
+
+    @admin.action(
+        description="Rename citation key · review impact", permissions=["change"]
+    )
+    def rename_key(self, request, queryset):
+        return consolidate(self, request, queryset, "rename_key")
+
     # -- Admin actions --
     #
     # These fetch external URLs (DOI/CrossRef, arbitrary web pages, the Zotero
@@ -441,15 +744,21 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             level=messages.SUCCESS,
         )
 
-    @admin.action(description="Fetch metadata from DOI (background)")
+    @admin.action(
+        permissions=["change"], description="Fetch metadata from DOI (background)"
+    )
     def fetch_metadata_from_doi(self, request, queryset):
         self._queue_metadata_fetch(request, queryset, "doi", "doi")
 
-    @admin.action(description="Fetch metadata from URL (background)")
+    @admin.action(
+        permissions=["change"], description="Fetch metadata from URL (background)"
+    )
     def fetch_metadata_from_url(self, request, queryset):
         self._queue_metadata_fetch(request, queryset, "url", "url")
 
-    @admin.action(description="Check URLs for availability (background)")
+    @admin.action(
+        permissions=["change"], description="Check URLs for availability (background)"
+    )
     def check_urls(self, request, queryset):
         from engine.bibliography.tasks import check_source_urls_for_ids
 
@@ -462,7 +771,10 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "Statuses update shortly (see Task Results).",
         )
 
-    @admin.action(description="Sync selected from Zotero (background re-import)")
+    @admin.action(
+        permissions=["change"],
+        description="Sync selected from Zotero (background re-import)",
+    )
     def sync_from_zotero(self, request, queryset):
         from engine.bibliography.tasks import resync_zotero_sources
 

@@ -14,13 +14,15 @@ import csv
 
 from django import forms
 from django.contrib import admin, messages
-from django.contrib.admin import ActionLocation
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
+from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count
+from django.db import transaction
+from django.db.models import Case, Count, F, Value, When
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.urls import path
+from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
@@ -36,7 +38,9 @@ from engine.models import (
 )
 
 from .display import muted
+from .media_cleanup import candidates, cleanup, fingerprint, run_admin_cleanup, size_of
 from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin
+from .operations import QualityFilter, media_usage, quality
 
 
 def _status_pill_class(status: str) -> str:
@@ -65,6 +69,12 @@ class BulkEditAssetsForm(forms.Form):
 
     Fields left blank are ignored. Tag mode picks how tags are merged.
     """
+
+    fill_blanks = forms.BooleanField(
+        required=False,
+        label="Only fill missing metadata",
+        help_text="Preserve existing alt text, credit and license. Other settings apply to the entire selection.",
+    )
 
     TAG_MODE_CHOICES = [
         ("skip", "Leave tags unchanged"),
@@ -344,6 +354,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     list_display_links = ["asset_title_with_preview"]
 
     list_filter = [
+        QualityFilter,
         "asset_type",
         "status",
         "asset_folder",
@@ -598,6 +609,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     # bypasses the SoftDeleteModel.delete() override. Disable it so authors
     # always go through soft_delete_selected.
     actions = [
+        "usage_report",
         "bulk_edit_assets",
         "populate_metadata",
         "extract_metadata",
@@ -610,11 +622,6 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "soft_delete_selected",
         "restore_selected",
     ]
-
-    def get_actions(self, request, action_location=ActionLocation.CHANGE_LIST):
-        actions = super().get_actions(request, action_location=action_location)
-        actions.pop("delete_selected", None)
-        return actions
 
     def get_queryset(self, request):
         """Optimize queryset for list view."""
@@ -677,11 +684,6 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     def cleanup_view(self, request):
         """Custom view for asset cleanup with preview and execution."""
-        from datetime import timedelta
-
-        from django.db.models import Count
-        from django.utils import timezone
-
         # This view permanently deletes assets (and, with --delete-files, their
         # R2 objects). admin_view only guarantees is_staff; require delete
         # rights on Asset so a staff account without them can't purge files.
@@ -690,20 +692,15 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
         context = {
             **self.admin_site.each_context(request),
-            "title": "Asset Cleanup",
+            "title": "Asset cleanup",
+            "days_options": ("7", "14", "30", "60", "90"),
+            "days_old": "30",
             "opts": self.model._meta,
         }
 
-        # Calculate current stats
-        orphaned_renditions = AssetRendition.objects.filter(asset__is_deleted=True)
+        unused_assets, orphaned_renditions = candidates()
         soft_deleted_assets = Asset.all_objects.filter(is_deleted=True)
-        unused_assets = soft_deleted_assets.annotate(
-            post_count=Count("postasset")
-        ).filter(post_count=0)
-
-        total_size = sum(a.file_size or 0 for a in unused_assets)
-        total_size += sum(r.file_size or 0 for r in orphaned_renditions)
-
+        total_size = size_of(unused_assets) + size_of(orphaned_renditions)
         context["stats"] = {
             "orphaned_renditions": orphaned_renditions.count(),
             "unused_assets": unused_assets.count(),
@@ -717,10 +714,22 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             cleanup_renditions = request.POST.get("cleanup_renditions") == "on"
             cleanup_unused = request.POST.get("cleanup_unused") == "on"
             delete_files = request.POST.get("delete_files") == "on"
-            days_old = int(request.POST.get("days_old", 30))
+            age = request.POST.get("days_old", "30")
+            if age not in context["days_options"]:
+                return HttpResponse("Invalid retention period", status=400)
+            days_old = int(age)
+            context["days_old"] = age
             run_async = request.POST.get("run_async") == "on"
-
-            cutoff_date = timezone.now() - timedelta(days=days_old)
+            unused, renditions = candidates(days_old)
+            options = dict(
+                days_old=days_old,
+                cleanup_unused=cleanup_unused,
+                cleanup_renditions=cleanup_renditions,
+                delete_files=delete_files,
+            )
+            if not (cleanup_unused or cleanup_renditions):
+                return HttpResponse("Choose what to clean up.", status=400)
+            digest = fingerprint(unused, renditions, options)
 
             if action == "preview":
                 # Preview mode - show what would be deleted
@@ -730,11 +739,8 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     "total_size": "0 B",
                 }
 
-                if cleanup_renditions:
-                    qs = AssetRendition.objects.filter(
-                        asset__is_deleted=True,
-                        created_at__lt=cutoff_date,
-                    )
+                if cleanup_renditions or cleanup_unused:
+                    qs = renditions.select_related("asset")
                     preview["orphaned_renditions"]["count"] = qs.count()
                     preview["orphaned_renditions"]["examples"] = [
                         {
@@ -746,14 +752,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     ]
 
                 if cleanup_unused:
-                    qs = (
-                        Asset.all_objects.filter(
-                            is_deleted=True,
-                            created_at__lt=cutoff_date,
-                        )
-                        .annotate(post_count=Count("postasset"))
-                        .filter(post_count=0)
-                    )
+                    qs = unused
                     preview["unused_assets"]["count"] = qs.count()
                     preview["unused_assets"]["examples"] = [
                         {
@@ -764,135 +763,43 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                         for a in qs[:5]
                     ]
 
-                # Calculate total size
-                size = 0
-                if cleanup_renditions:
-                    size += sum(
-                        r.file_size or 0
-                        for r in AssetRendition.objects.filter(
-                            asset__is_deleted=True, created_at__lt=cutoff_date
-                        )
-                    )
-                if cleanup_unused:
-                    size += sum(
-                        a.file_size or 0
-                        for a in Asset.all_objects.filter(
-                            is_deleted=True, created_at__lt=cutoff_date
-                        )
-                        .annotate(post_count=Count("postasset"))
-                        .filter(post_count=0)
-                    )
+                size = size_of(unused) if cleanup_unused else 0
+                if cleanup_renditions or cleanup_unused:
+                    size += size_of(renditions)
                 preview["total_size"] = self._format_size(size)
 
                 context["preview_results"] = preview
+                context["review"] = signing.dumps(digest, salt="asset-cleanup")
 
             elif action == "cleanup":
-                if run_async:
-                    # Run via Celery
-                    try:
-                        from engine.tasks import cleanup_orphaned_assets
-
-                        result = cleanup_orphaned_assets.delay(
-                            delete_files=delete_files,
-                            include_soft_deleted=True,
-                            days_old=days_old,
-                            cleanup_renditions=cleanup_renditions,
-                            cleanup_unused=cleanup_unused,
-                        )
-                        context["cleanup_results"] = {
-                            "task_id": result.id,
-                        }
+                review = request.POST.get("review", "")
+                try:
+                    if (
+                        signing.loads(review, salt="asset-cleanup", max_age=1800)
+                        != digest
+                    ):
+                        raise signing.BadSignature()
+                    if run_async:
+                        result = run_admin_cleanup.delay(review=review, **options)
+                        context["cleanup_results"] = {"task_id": result.id}
                         messages.success(
                             request,
-                            f"Cleanup task queued. Task ID: {result.id}",
+                            "Cleanup queued. The worker will recheck eligibility.",
                         )
-                    except Exception as e:
-                        messages.error(request, f"Failed to queue task: {e}")
-                else:
-                    # Run synchronously
-                    results = self._run_cleanup_sync(
-                        delete_files=delete_files,
-                        days_old=days_old,
-                        cleanup_renditions=cleanup_renditions,
-                        cleanup_unused=cleanup_unused,
+                    else:
+                        context["cleanup_results"] = cleanup(review=review, **options)
+                except signing.BadSignature:
+                    messages.warning(
+                        request, "Preview the current selection again before deleting."
                     )
-                    context["cleanup_results"] = results
-                    messages.success(
-                        request,
-                        f"Cleanup complete. Freed {results['total_size_freed_human']}.",
-                    )
+                except Exception:
+                    import logging
 
+                    logging.getLogger(__name__).exception("Cleanup failed")
+                    messages.error(
+                        request, "Cleanup failed. Check the worker log before retrying."
+                    )
         return render(request, "admin/engine/asset_cleanup.html", context)
-
-    def _run_cleanup_sync(
-        self, delete_files, days_old, cleanup_renditions, cleanup_unused
-    ):
-        """Run cleanup synchronously (for small cleanups or when Celery unavailable)."""
-        from datetime import timedelta
-
-        from django.db.models import Count
-        from django.utils import timezone
-
-        results = {
-            "orphaned_renditions": {"found": 0, "deleted": 0, "files_deleted": 0},
-            "unused_assets": {"found": 0, "deleted": 0, "files_deleted": 0},
-            "total_size_freed": 0,
-            "errors": [],
-        }
-
-        cutoff_date = timezone.now() - timedelta(days=days_old)
-
-        if cleanup_renditions:
-            orphaned = AssetRendition.objects.filter(
-                asset__is_deleted=True,
-                created_at__lt=cutoff_date,
-            )
-            results["orphaned_renditions"]["found"] = orphaned.count()
-            results["total_size_freed"] += sum(r.file_size or 0 for r in orphaned)
-
-            if delete_files:
-                for r in orphaned:
-                    if r.file:
-                        try:
-                            r.file.delete(save=False)
-                            results["orphaned_renditions"]["files_deleted"] += 1
-                        except Exception as e:
-                            results["errors"].append(str(e))
-
-            deleted, _ = orphaned.delete()
-            results["orphaned_renditions"]["deleted"] = deleted
-
-        if cleanup_unused:
-            unused = (
-                Asset.all_objects.filter(is_deleted=True, created_at__lt=cutoff_date)
-                .annotate(post_count=Count("postasset"))
-                .filter(post_count=0)
-            )
-            results["unused_assets"]["found"] = unused.count()
-            results["total_size_freed"] += sum(a.file_size or 0 for a in unused)
-
-            if delete_files:
-                for a in unused:
-                    for r in a.renditions.all():
-                        if r.file:
-                            try:
-                                r.file.delete(save=False)
-                            except Exception as e:
-                                results["errors"].append(str(e))
-                    if a.file:
-                        try:
-                            a.file.delete(save=False)
-                            results["unused_assets"]["files_deleted"] += 1
-                        except Exception as e:
-                            results["errors"].append(str(e))
-
-            deleted, _ = unused.delete()
-            results["unused_assets"]["deleted"] = deleted
-
-        results["total_size_freed_human"] = self._format_size(
-            results["total_size_freed"]
-        )
-        return results
 
     @admin.display(description="Asset", ordering="title")
     def asset_title_with_preview(self, obj):
@@ -967,7 +874,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return format_html(
             '<button type="button" class="mk-copy-btn mk-copy-btn--ghost" '
             'data-clipboard-text="@asset:{}" '
-            'title="Copy markdown reference">📋</button>',
+            'title="Copy markdown reference">Copy</button>',
             obj.key,
         )
 
@@ -1396,7 +1303,9 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
         return mark_safe(f'<ul class="mk-inline-list">{"".join(items)}</ul>{more}')
 
-    @admin.action(description="Generate renditions for selected images")
+    @admin.action(
+        permissions=["change"], description="Generate renditions for selected images"
+    )
     def generate_renditions(self, request, queryset):
         """Queue rendition generation for the image assets in the selection.
 
@@ -1453,7 +1362,8 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         )
 
     @admin.action(
-        description="Generate renditions for selected videos (poster + MP4/WebM)"
+        permissions=["change"],
+        description="Generate renditions for selected videos (poster + MP4/WebM)",
     )
     def generate_video_renditions(self, request, queryset):
         """Queue poster extraction + MP4/WebM transcoding for the video
@@ -1501,7 +1411,10 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             level=messages.SUCCESS,
         )
 
-    @admin.action(description="Recount asset usage (reconcile cached counter)")
+    @admin.action(
+        permissions=["change"],
+        description="Recount asset usage (reconcile cached counter)",
+    )
     def update_usage_count(self, request, queryset):
         """Recompute Asset.usage_count from post and page attachments.
 
@@ -1522,7 +1435,10 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             level=messages.SUCCESS if touched else messages.INFO,
         )
 
-    @admin.action(description="Populate metadata (dimensions, MIME type, file size)")
+    @admin.action(
+        permissions=["change"],
+        description="Populate metadata (dimensions, MIME type, file size)",
+    )
     def populate_metadata(self, request, queryset):
         """Refresh core file metadata for selected assets.
 
@@ -1564,7 +1480,10 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not per_asset_errors and total_updated == 0 and not no_op_assets:
             self.message_user(request, "No assets selected.", level=messages.WARNING)
 
-    @admin.action(description="Extract extended metadata (EXIF, audio tags, colors)")
+    @admin.action(
+        permissions=["change"],
+        description="Extract extended metadata (EXIF, audio tags, colors)",
+    )
     def extract_metadata(self, request, queryset):
         """Extract extended metadata. Queues via Celery when available; falls
         back to sync execution (capped at 10 assets) when the broker can't be
@@ -1637,7 +1556,12 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 level=messages.ERROR,
             )
 
-    @admin.action(description="Bulk edit selected assets…")
+    @admin.action(description="Review usage and rights", permissions=["view"])
+    def usage_report(self, request, queryset):
+        return media_usage(request, queryset)
+
+    @admin.action(description="Bulk edit selected assets…", permissions=["change"])
+    @transaction.atomic
     def bulk_edit_assets(self, request, queryset):
         """Intermediate-page bulk edit for common fields.
 
@@ -1655,7 +1579,29 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 simple_updates = {}
                 for field in ("alt_text", "credit", "license"):
                     if data[field]:
-                        simple_updates[field] = data[field]
+                        simple_updates[field] = (
+                            Case(
+                                When(
+                                    **{field + "__regex": r"^\s*$"},
+                                    then=Value(data[field]),
+                                ),
+                                default=F(field),
+                                output_field=Asset._meta.get_field(field),
+                            )
+                            if data["fill_blanks"]
+                            else data[field]
+                        )
+                if (
+                    data["status"] == "ready"
+                    and not data["alt_text"]
+                    and quality(queryset, "alt").exists()
+                ):
+                    self.message_user(
+                        request,
+                        "Add missing image alt text before marking this selection ready.",
+                        level=messages.ERROR,
+                    )
+                    return None
                 if data["status"]:
                     simple_updates["status"] = data["status"]
                 if data["is_public"] in ("0", "1"):
@@ -1667,7 +1613,9 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
                 updated_count = 0
                 if simple_updates:
-                    updated_count = queryset.update(**simple_updates)
+                    updated_count = queryset.update(
+                        updated_at=timezone.now(), **simple_updates
+                    )
 
                 tag_mode = data["tag_mode"]
                 tags = list(data["asset_tags"])
@@ -1708,19 +1656,26 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         }
         return render(request, "admin/engine/asset_bulk_edit.html", context)
 
-    @admin.action(description="Mark as Ready")
+    @admin.action(description="Mark as Ready", permissions=["change"])
     def mark_as_ready(self, request, queryset):
         """Mark selected assets as ready."""
-        count = queryset.update(status="ready")
+        missing = quality(queryset, "alt")
+        if missing.exists():
+            self.message_user(
+                request, "Skipped images without alt text.", level=messages.WARNING
+            )
+        count = queryset.exclude(pk__in=missing.values("pk")).update(
+            status="ready", updated_at=timezone.now()
+        )
         self.message_user(request, f"Marked {count} asset(s) as ready.")
 
-    @admin.action(description="Mark as Archived")
+    @admin.action(permissions=["change"], description="Mark as Archived")
     def mark_as_archived(self, request, queryset):
         """Mark selected assets as archived."""
         count = queryset.update(status="archived")
         self.message_user(request, f"Marked {count} asset(s) as archived.")
 
-    @admin.action(description="Export metadata as CSV")
+    @admin.action(permissions=["view"], description="Export metadata as CSV")
     def export_metadata_csv(self, request, queryset):
         """Export asset metadata as CSV."""
         response = HttpResponse(content_type="text/csv")
