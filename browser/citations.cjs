@@ -398,13 +398,21 @@ async function run() {
         }
         if (width >= 1761) await checkOpeningClearance(p);
         const summary = nav.locator('summary');
+        const startPosition = await summary.boundingBox();
         await summary.click();
         assert.equal(await nav.locator('a').first().isVisible(), false);
         if (width >= 1024) {
           const closed = await nav.boundingBox();
           const expanded = await abstract.boundingBox();
-          assert.ok(closed.y + closed.height <= expanded.y);
-          assert.ok(Math.abs(closed.width - expanded.width) < 2);
+          const position = await summary.boundingBox();
+          assert.ok(Math.abs(startPosition.x - position.x) < 1);
+          assert.ok(expanded.width >= intro.width);
+          if (width >= 1440) {
+            assert.ok(closed.x + closed.width < expanded.x);
+            assert.ok(Math.abs(expanded.y - closed.y) < 2);
+          } else {
+            assert.ok(closed.y + closed.height <= expanded.y);
+          }
         }
         await summary.press('Enter');
         assert.ok(await nav.locator('a').first().isVisible());

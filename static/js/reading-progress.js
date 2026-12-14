@@ -29,6 +29,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const wide = matchMedia('(min-width: 1440px)');
   const mobile = matchMedia('(max-width: 649px)');
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
   const nav = document.createElement('nav');
   nav.className = 'reading-progress';
   nav.setAttribute('aria-label', 'Section navigator');
@@ -182,10 +183,13 @@ document.addEventListener('DOMContentLoaded', () => {
   function update() {
     frame = null;
     const bounds = body.getBoundingClientRect();
+    // Reveal the fixed panel in the space vacated by the inline outline.
+    // Derive the fade from scroll position so reversing never queues animations.
+    const bottom = contents.getBoundingClientRect().bottom;
+    const distance =
+      wide.matches && motion.matches ? Math.max(0, innerHeight * 0.08 - 8) : 0;
     const visible =
-      (wide.matches || mobile.matches) &&
-      contents.getBoundingClientRect().bottom < 0 &&
-      bounds.bottom > 100;
+      (wide.matches || mobile.matches) && bottom < distance && bounds.bottom > 100;
     if (!visible) {
       if (!nav.hidden) showOutline(false);
       nav.hidden = true;
@@ -193,6 +197,9 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     nav.hidden = false;
+    const opacity = bottom > 0 ? 1 - bottom / distance : 1;
+    nav.style.setProperty('--outline-reveal', opacity < 1 ? opacity.toFixed(3) : '');
+    nav.inert = opacity < 0.5;
     if (!wide.matches && !outline.hidden) showOutline(false);
     const value = Math.round(
       Math.min(
@@ -229,6 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
+  motion.addEventListener('change', schedule);
   resize.observe(body);
   resize.observe(contents);
   resize.observe(nav);
