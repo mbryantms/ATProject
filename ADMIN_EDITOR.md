@@ -203,14 +203,82 @@ The editor ships with more than a plain mount. Active features:
 - **Preview modal** and **citation picker** (shared by Post and Page admin),
   coordinating with the editor via `window.__atpMarkdownEditorView`.
 
-## Not built yet (stretch work)
+## Writing and publication
 
-- **MathJax in the preview iframe.** The preview shows rendered HTML with site
-  CSS but does not evaluate MathJax (the iframe is intentionally
-  `sandbox="allow-same-origin"` without `allow-scripts`).
-- **Autosave / local draft persistence.** The editor mirrors to the hidden
-  textarea on every change and on submit, but nothing is persisted until you
-  Save — closing the tab loses unsaved edits.
+Open **Workspace** to resume a shared working copy or find a recent post. Use
+the tabs to move between writing, research, presentation and history.
+**Review** jumps to publication settings on narrow screens. New posts start with the signed-in author selected.
+Check this byline before publishing.
+
+- **Drafts, scheduled posts, archived posts and inactive pages** use normal Django saves.
+  A scheduled post can go live at the scheduled time if automation is enabled.
+  Completion describes the state of the writing. Status and audience control
+  publication. Dates use New York time.
+- **Published posts and active pages** have one shared working copy for staff with change
+  permission. **Save working copy** keeps the current article available. Other
+  editors can resume it. **Publish changes** applies the form, including tags
+  and inline edits, through normal validation and the existing render pipeline.
+  Choosing Draft or Archived and applying takes the article offline.
+  For pages, clear Active and choose Take offline. Inactive pages use direct saves.
+- **Private recovery** saves form values on the server after a short pause and
+  every 15 seconds during continuous edits. Wait for the saved time under the
+  editor before leaving. File bytes are excluded. Reopen the same item and
+  choose Resume editing or Discard recovery. There is one recovery per editor
+  per item and one each for a new post and a new page. Other tabs cannot
+  overwrite a newer snapshot. If the saved version changes, copy the earlier
+  Markdown into the latest form. A successful save clears the resumed snapshot.
+- **Publication checks** in Publication lists incomplete fields and Markdown
+  findings. Choose a row to jump there. Django validates the submitted form.
+- **Preview** renders the current text, byline, ratings, outline, references
+  and math. Follow an outline or citation link within the document. Shared media
+  and curated reading use saved associations. Native MathML can differ from
+  the live MathJax rendering. Site scripts and external navigation are disabled.
+- **Revision note** records an internal explanation with the next Markdown
+  change. Under History open a version and select a baseline to review
+  the two versions side by side. Notes are visible to authorized editors.
+- **Discard copy** is in History for posts and Publication for pages. It removes the shared edit.
+  Revision restore replaces Markdown only. On a published post it opens a
+  working copy and leaves the live version intact. A stale tab cannot replace
+  a newer copy. Preserve your text before reloading a conflict. Review any
+  independent changes to shared sources, attachments and linked records.
+- **Evidence and corrections** are public when published. Explain limitations
+  and the effect of any correction. Research review checks references, media,
+  alt text, Markdown fences and a nonempty evidence note on publication.
+- **Cite a source** accepts a key, DOI, ISBN, URL, title, person, organization,
+  publication or year. Select a row or use the arrow keys. Check the reference
+  in the article style, add a location, then choose Insert citation or press
+  Enter. The single-reference preview uses plain text. Article-wide numbering
+  and disambiguation appear in Preview. Copy key and Copy citation are separate.
+- **Review new source** checks for an existing record. A DOI, ISBN or URL
+  requests external metadata. Check the returned values before choosing Create
+  and insert. Confirmation saves immediately and expires after 15 minutes.
+  Enter manually opens Sources if your staff role allows it. Annotations become
+  available after the saved article has been indexed. Further reading is separate.
+- **Media** opens the library. Search, filter or choose the current post or
+  page. Insert adds a reference at the cursor. Check two or more images to
+  insert a gallery. Uploading, attaching files, editing shared media and creating
+  sources take effect immediately, even if you discard a working copy.
+  Dropped and pasted files go to public media. Use Sources for private files.
+- **Markdown help** opens with Ctrl or Command and slash. Search by syntax or
+  description and choose a topic. Insertable entries support snippet stops.
+  Reference entries describe automatic formatting and do not insert text.
+
+### Local verification
+
+Use a disposable PostgreSQL database with local file storage. Apply migrations
+through `0054_editorial_operations`. Install the locked JavaScript dependencies
+at the project root and in `engine/bibliography`, then run `npm run build`.
+With Playwright available to Node and its Chromium browser installed, run
+
+```sh
+DEBUG=True ADMIN_BROWSER_CHECKS=1 python manage.py test --noinput
+```
+
+The browser test starts a loopback server and creates a temporary editor,
+post, source and session. Run just that check by appending
+`engine.tests.test_admin_browser`. Set `NODE_PATH` if Playwright lives outside
+the project and `CHROMIUM` only when using a local browser executable.
+The CI workflow runs the browser check separately after building the assets.
 
 ## Troubleshooting
 
@@ -237,3 +305,147 @@ The editor ships with more than a plain mount. Active features:
   and [engine/admin/page.py](engine/admin/page.py) `PageAdmin.Media.js`
 - npm scripts: `build:js:admin-post-editor`, `watch:js:admin-post-editor`
 - npm deps: `@codemirror/{state,view,commands,language,lang-markdown,autocomplete,search,lint}` + `@lezer/highlight`
+
+## Admin workspace
+
+- **Find a tool** opens a searchable list of destinations and creation actions
+  available to this account. Use Ctrl or Command and K outside a text field.
+  The **New** menu provides direct access to creation forms.
+- **Writing** shows recent work. **All tools** groups the authorized models
+  by workflow. **Activity** shows the current editor’s recent actions.
+- **Filters** reveals less common list filters. Selected filters stay visible
+  when collapsed. Use the search inside a filter to narrow its choices.
+  Select rows, choose a bulk action and press **Run** to submit it.
+- **Sources** separates source identity, publication data, files, usage and
+  imported data. Look up a DOI, ISBN or URL before saving. Check proposed
+  values and apply selected fields to the form. Existing values require an
+  explicit selection. Save commits the form. Save and check URL also contacts
+  the website. Bulk metadata and link checks run in the background.
+  Use Separate work only for genuinely different records sharing an identifier.
+  Citation keys are fixed after creation. Reorder people with Move up or down
+  and undo removals before saving. Use CSL JSON for complex names and ranges.
+  Enter only the known parts of dates. Show all publication fields reveals
+  unused fields for other formats without clearing existing values.
+- **Research review** filters the Sources list by missing metadata, overdue
+  URL checks, link trouble, sharing awaiting a public citation or legacy files.
+  The Files tab displays saved access. Enable sharing only with permission.
+  A live public post citation is required for reader access. Wayback consent
+  is separate. A legacy file may still have a public copy elsewhere.
+- **Media** separates description, organization, usage, processing and access.
+  Use Cleanup to preview eligible trash. The manual retention window begins at
+  deletion. Post, page and collection attachments and collection covers are
+  excluded. Deleting an asset also removes its renditions. The CLI and
+  background job use the same eligibility checks. The default scheduler
+  does not run that job.
+- **Site settings** separates general defaults, reading and integrations.
+  Account access and task schedules have their own tabs. Use the three-dot
+  menu beside Save for other actions granted by Django.
+
+### Posts and pages
+
+The workspace is the default for writable posts and pages. **More actions →
+Classic editor** returns to the original form. Save first when switching
+editors. Use `?studio=0` for a classic change form. The workspace keeps
+the same form and CodeMirror session across tabs, including selection and undo.
+Pages use Write, Details, Featured and Media. Posts have five tabs.
+
+- **Write** contains the title, subtitle, byline and body. Open Markdown help
+  for the full reference, or use Ctrl or Command and slash. Media includes
+  insert and copy actions, uploads and existing attachments.
+- **Details** contains the listing summary, abstract, authors, address,
+  categories, series, tags and search settings.
+- **Research** contains the evidence note, research review, citations and
+  further reading. Use Sources for private files.
+- **Presentation** contains typography, placement, article media overrides
+  and display settings. Choose an attachment to edit its local overrides.
+- **History** contains the revision note, public correction, comparison
+  links, audit data, metrics and trash controls.
+
+On narrow screens **Review** jumps to publication settings. For a published
+post, Save working copy preserves the public article. Apply through Publish
+changes or the corresponding action under More. The currently selected
+status determines the outcome.
+
+Use `npm ci` and `npm run build` to compile the editor. Source lives in
+`frontend/studio`. The UI components in `ui/` are adapted from shadcn/ui
+(new-york-v4 registry, MIT license included). The admin-only bundle uses
+React, Radix, Lucide and Tailwind without the global CSS reset. Django owns
+validation, permissions, inline formsets and storage. Read-only post and page forms and related-object popups retain Django’s standard field layout.
+
+## Review desk and personal queues
+
+Use **Workspace → Writing** for the review desk. Counts respect existing
+model permissions. **My writing** includes articles you coauthor. **Research
+missing evidence** finds posts marked for research review with no evidence note.
+**Broken source links** uses the last recorded URL checks. Run **Check URLs**
+in Sources to refresh those results. **Check internal links** scans Markdown
+for missing article targets on demand. It skips code examples and recognizes
+old slugs. A known target can still be private or unpublished.
+
+To pin a view, filter or search an engine list and open **Save queue**.
+The name is private to your account. Reuse a name to change the filters.
+The queue shows current matches whenever opened. Removing it leaves the
+underlying records untouched.
+
+### Source identity and sharing
+
+- Open **Sources → Possible duplicates**. A shared DOI, ISBN, URL or title
+  warrants a closer look. Two chapters can legitimately share an ISBN.
+  Choose two records, select the one to keep and check the impact. Review
+  conflicting metadata first. The surviving source keeps populated fields.
+  The merge fills empty bibliographic fields, combines notes and transfers
+  links and files. The retired record remains in trash for reference.
+- To rename, select one source and run **Rename citation key**. Review the
+  affected posts, pages and keys. Earlier keys remain valid during rendering
+  and direct readers to publicly cited sources. The operation preserves
+  original Markdown, working copies, code examples and edition history.
+- Merges disable file sharing and external archive consent on the merged
+  record. Recheck rights before opting in again. Resolve pending Zotero
+  reviews and saved form references before merging. Two distinct Zotero
+  records must be reconciled in the library first.
+- **Archive** distinguishes private files from files approved for readers.
+  Reader access also requires a live public citation. Revoke sharing from
+  the list or open a source to change its file settings. Check older storage
+  separately. Disabling the Django download route cannot withdraw copies
+  already shared elsewhere.
+- **Zotero review** shows recent import counts. Once a baseline is available,
+  a local edit and a different incoming change to the same field hold the
+  item for review. Check only incoming values you want to use. Saving the
+  review acknowledges this remote version. On the first comparison, a differing
+  incoming value for a populated local field also requires review. Blank
+  incoming fields leave existing data alone on that first comparison.
+  In **Site settings → Integrations**, leave the key blank to keep it.
+  Replace it by entering a new value or select removal to disconnect.
+  The saved key is never printed in the form. The sync imports into Django
+  and does not write back to Zotero.
+
+### Media, organization and recovery
+
+- Select assets and run **Review usage and rights**. It checks accessible
+  posts, pages and collections for attachments, aliases, Markdown references
+  and covers. Inspect examples and unpublished work before removing anything.
+  Missing credit and license checks flag empty fields. Verify the terms
+  yourself. Use **Only fill missing metadata** in bulk edit to preserve
+  existing alt text, credits and licenses. Choose individual descriptions
+  for images with different meanings.
+- **Cleanup** permanently removes eligible items from trash. Preview first.
+  Posts, pages, earlier editions, recovery snapshots, working copies,
+  collection covers and memberships can all keep an item in use. Even
+  Markdown examples may keep an item. Check the references before editing
+  any of them. Removing an original also removes its rendition records.
+  Storage deletion is a separate option. Review the count and settings
+  again if the selection changes or 30 minutes pass. Confirmed background
+  jobs recheck eligibility before deleting. Check worker logs if a file
+  remains after its database record is gone.
+- Dropping a file in the editor or media drawer shows transfer progress.
+  Wait for processing to finish. If a connection drops, check the library
+  before retrying failed uploads from the drawer.
+- Open **View hierarchy** in Tags or Categories to follow a branch. Edit
+  its parent to move it. Changing the slug in admin creates a redirect.
+  To combine topics, select two of the same type and run **Merge two topics**.
+  Check the destination carefully. The other topic is removed after transfer.
+- Use **Worker status** for live activity. **Render recovery** lists current
+  failures and allows a retry after checking the cause. New edits supersede
+  earlier failures. Retry media through the filtered rendition list and
+  rerun a library import through Zotero review. These actions use known
+  jobs and current records. There is no general replay of arbitrary tasks.

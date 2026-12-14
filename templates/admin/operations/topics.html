@@ -1,0 +1,7 @@
+{% extends "admin/base_site.html" %}
+{% block content %}<div class="ops"><section>
+<h2>Branches and redirects</h2><p>Open a topic to edit its parent or slug. When the slug changes the old address redirects here.</p>
+{% for node,url,indent in tree %}<a class="op-line" href="{{ url }}"><strong>{{ indent }}{{ node.name }}{% if kind == "tag" and not node.is_active %} · Inactive{% endif %}</strong>
+<span>{% for previous in node.topicredirect_set.all %}/{{ previous.slug }}/ → {% endfor %}/{{ node.slug }}/</span></a>
+{% empty %}<p>No topics yet.</p>{% endfor %}
+</section></div>{% endblock %}

@@ -11,6 +11,7 @@ queryable fields and a canonical CSL-JSON representation for citation formatting
 
 import logging
 
+from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, RegexValidator
@@ -215,6 +216,14 @@ class Source(TimeStampedModel, SoftDeleteModel):
     is the input for the citation formatting engine (citeproc-js).
     """
 
+    merged_into = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="merged_records",
+        editable=False,
+    )
     # -- Identity --
     citation_key = models.CharField(
         max_length=120,
@@ -381,6 +390,7 @@ class Source(TimeStampedModel, SoftDeleteModel):
     class Meta:
         ordering = ["-created_at"]
         indexes = [
+            GinIndex(fields=["search_vector"], name="source_vector_gin"),
             models.Index(fields=["source_type", "is_deleted"]),
             models.Index(fields=["url_status", "url_last_checked"]),
         ]
@@ -417,7 +427,18 @@ class Source(TimeStampedModel, SoftDeleteModel):
             title=self.title or "",
         )
         # Collect existing keys (including soft-deleted) for collision check
-        existing_keys = set(Source.all_objects.values_list("citation_key", flat=True))
+        existing_keys = set(
+            Source.all_objects.filter(citation_key__startswith=base_key).values_list(
+                "citation_key", flat=True
+            )
+        )
+        from .desk import CitationAlias
+
+        existing_keys.update(
+            CitationAlias.objects.filter(key__startswith=base_key).values_list(
+                "key", flat=True
+            )
+        )
         # Exclude our own key if updating
         if self.pk:
             try:
@@ -433,10 +454,26 @@ class Source(TimeStampedModel, SoftDeleteModel):
         if not self.citation_key:
             self.citation_key = self._generate_citation_key()
 
+        self._check_key()
         self.csl_json = self._build_csl_json()
+
+    def _check_key(self):
+        from .desk import CitationAlias
+
+        if (
+            not self.merged_into_id
+            and CitationAlias.objects.filter(key=self.citation_key).exists()
+        ):
+            raise ValidationError(
+                {"citation_key": "This key is reserved by a previous citation."}
+            )
 
     @transaction.atomic
     def save(self, *args, **kwargs):
+        if self.merged_into_id and not self.is_deleted:
+            raise ValidationError(
+                "Merged sources cannot be restored as independent records."
+            )
         # Safety fallback for programmatic use that skips clean()
         if not self.citation_key:
             self.citation_key = self._generate_citation_key()
@@ -444,8 +481,17 @@ class Source(TimeStampedModel, SoftDeleteModel):
         if kwargs.get("update_fields") is not None:
             fields = set(kwargs["update_fields"])
             if "url" in fields:
-                fields.update({"url_archive", "url_status", "archive_consent"})
+                fields.update(
+                    {
+                        "url_archive",
+                        "url_status",
+                        "archive_consent",
+                        "url_last_checked",
+                        "url_check_count",
+                    }
+                )
             kwargs["update_fields"] = fields | {"csl_json"}
+        self._check_key()
         # Auto-rebuild CSL-JSON from structured fields
         self.csl_json = self._build_csl_json()
 
@@ -634,7 +680,8 @@ class SourceFile(TimeStampedModel):
         ]
 
     def __str__(self):
-        return f"{self.source.citation_key}: {self.original_filename or self.file.name}"
+        filename = (self.original_filename or self.file.name or "").rsplit("/", 1)[-1]
+        return f"{self.source.citation_key}: {filename}"
 
     def get_absolute_url(self):
         from django.urls import reverse

@@ -15,24 +15,29 @@ from engine.models import (
     PageFeaturedCategory,
     PageFeaturedTag,
     PageFurtherReading,
+    PageWorkingCopy,
 )
 
 from .post import (
     EDITOR_FENCE_SNIPPETS,
     EDITOR_INLINE_CLASSES,
     ContentAssetInline,
+    OwnedInlineFormSet,
     PostAdmin,
 )
+from .working_copy import WorkingCopyMixin
 
 
 class PageAssetInline(ContentAssetInline):
     model = PageAsset
+    formset = OwnedInlineFormSet
     verbose_name = "Asset"
     verbose_name_plural = "Page Assets"
 
 
 class PageFurtherReadingInline(admin.TabularInline):
     model = PageFurtherReading
+    formset = OwnedInlineFormSet
     extra = 0
     fields = ("source", "position", "note")
     autocomplete_fields = ("source",)
@@ -47,7 +52,11 @@ class PageFurtherReadingInline(admin.TabularInline):
 class PageFeaturedTagInline(admin.TabularInline):
     """Inline admin for featured tags on a page."""
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("tag")
+
     model = PageFeaturedTag
+    formset = OwnedInlineFormSet
     extra = 1
     autocomplete_fields = ["tag"]
     fields = ["tag", "display_title", "order"]
@@ -57,7 +66,11 @@ class PageFeaturedTagInline(admin.TabularInline):
 class PageFeaturedCategoryInline(admin.TabularInline):
     """Inline admin for featured categories on a page."""
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("category")
+
     model = PageFeaturedCategory
+    formset = OwnedInlineFormSet
     extra = 1
     autocomplete_fields = ["category"]
     fields = ["category", "display_title", "order"]
@@ -65,8 +78,16 @@ class PageFeaturedCategoryInline(admin.TabularInline):
 
 
 @admin.register(Page)
-class PageAdmin(admin.ModelAdmin):
+class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
     """Admin for pages, with the same Markdown authoring tools as posts."""
+
+    working_model = PageWorkingCopy
+    body_field = "content"
+    list_select_related = ("working_copy",)
+
+    @admin.display(boolean=True, description="Working copy")
+    def has_working_copy(self, obj):
+        return hasattr(obj, "working_copy")
 
     class Media:
         js = (
@@ -80,6 +101,7 @@ class PageAdmin(admin.ModelAdmin):
         "slug",
         "title",
         "is_active",
+        "has_working_copy",
         "show_toc",
         "featured_tags_count",
         "featured_categories_count",
@@ -160,7 +182,9 @@ class PageAdmin(admin.ModelAdmin):
                     "admin:engine_post_autocomplete_citations"
                 ),
                 "data-cm-assets-url": reverse("admin:engine_post_autocomplete_assets"),
-                "data-cm-upload-url": reverse("admin:engine_post_upload_asset"),
+                "data-cm-upload-url": reverse("admin:engine_post_upload_asset")
+                if request.user.has_perm("engine.add_asset")
+                else "",
                 "data-cm-asset-info-url": reverse("admin:engine_post_asset_info"),
                 "data-cm-assets-panel-url": reverse("admin:engine_post_assets_panel"),
                 "data-cm-update-asset-url": reverse("admin:engine_post_update_asset"),
@@ -199,16 +223,16 @@ class PageAdmin(admin.ModelAdmin):
             "🔍 Preview rendered markdown</button>"
             "<span class='markdown-preview-hint'>"
             "Opens in a modal with the live site's CSS loaded — no save required. "
-            "MathJax isn't evaluated in the preview."
+            "Math uses native MathML. Links within the document are active."
             "</span></div>"
-            '<div id="markdown-preview-modal" class="markdown-preview-modal">'
+            '<dialog id="markdown-preview-modal" class="markdown-preview-modal" aria-label="Markdown preview">'
             '<div class="mk-panel"><div class="mk-header">'
-            "<strong>Markdown preview</strong>"
+            "<strong>Reading preview</strong>"
             "<button type='button' id='markdown-preview-close' class='mk-close' "
             "aria-label='Close'>✕</button></div>"
             '<div id="markdown-preview-lint" class="mk-lint"></div>'
             '<iframe id="markdown-preview-iframe" class="mk-iframe" '
-            'sandbox="allow-same-origin"></iframe></div></div>',
+            'title="Article preview" sandbox="allow-same-origin"></iframe></div></dialog>',
             preview_url,
             page_id,
         )

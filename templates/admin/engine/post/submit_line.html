@@ -1,0 +1,11 @@
+{% extends "admin/submit_line.html" %}
+{% load admin_urls %}
+{% block submit-row %}
+  {% if desk_protected and show_save %}
+    <input type="submit" name="_continue" value="Save working copy" class="default">
+    <input type="submit" name="_save" value="Save copy and close">
+    {% if show_save_and_add_another %}<input type="submit" name="_addanother" value="Save copy and add another">{% endif %}
+    {% if not desk_conflict %}<input type="submit" name="_apply_post" value="Apply changes to {{ opts.model_name }}">{% endif %}
+    {% if show_delete_link and original %}{% url opts|admin_urlname:'delete' original.pk as delete_url %}<a role="button" class="deletelink" href="{{ delete_url }}">Delete {{ opts.model_name }}</a>{% endif %}
+  {% else %}{{ block.super }}{% endif %}
+{% endblock %}

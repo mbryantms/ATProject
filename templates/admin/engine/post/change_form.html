@@ -1,0 +1,55 @@
+{% extends "admin/change_form.html" %}
+{% load admin_desk static %}
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'js/admin-editorial.js' %}" defer {% csp_nonce_attr %}></script>
+{% endblock %}
+{% block form_top %}
+  {% if recovery_url and not is_popup and not studio %}
+    <a href="{% querystring studio='1' %}" class="desk-button">Try the new editor</a>
+  {% endif %}
+  {{ block.super }}
+  {% if desk_version %}<input type="hidden" name="_desk_version" value="{{ desk_version }}">{% endif %}
+  {% if recovery_url %}
+    <div class="desk-recovery" data-url="{{ recovery_url }}" data-object="{{ original.pk|default:'' }}">
+      <input type="hidden" name="_recovery_version" value="{{ recovery_version }}">
+      {% if snapshot %}
+        <div class="desk-recover-prompt" data-token="{{ snapshot_token }}">
+          <strong>Private recovery · {{ snapshot.updated_at|date:"M j, P T" }}</strong>
+          {% if outdated %}
+            <details><summary>The saved version has changed. Copy your earlier text here.</summary>
+              <textarea readonly aria-label="Earlier Markdown">{{ old_body }}</textarea>
+            </details>
+          {% else %}
+            <a class="desk-button" href="?{% if not studio %}studio=0&amp;{% endif %}recover={{ snapshot_token|urlencode:'' }}">Resume editing</a>
+          {% endif %}
+          <span>Discard permanently removes your recovery snapshot. The saved article and shared draft stay intact.</span>
+          <button type="button" class="desk-button" data-forget>Discard recovery</button>
+        </div>
+      {% endif %}
+      <span class="desk-autosave" role="status">{% if resumed %}Recovered · review before saving{% endif %}</span>
+    </div>
+    {% if opts.model_name == "post" %}
+      <details class="desk-revision-note"{% if editorial_note %} open{% endif %}>
+        <summary>Revision note</summary>
+        <label for="id_editorial_note">What changed in the Markdown? Only editors can see this note. It is recorded when the body changes.</label>
+        <input id="id_editorial_note" name="_editorial_note" value="{{ editorial_note }}" maxlength="500" placeholder="e.g. Corrected dates and added primary sources">
+      </details>
+    {% endif %}
+  {% endif %}
+{% endblock %}
+{% block submit_buttons_bottom %}
+  {{ block.super }}
+  {% if desk_copy %}
+    <div class="desk-copy">
+      <span>Shared working copy · {{ desk_copy.editor|default:"Former editor" }} · {{ desk_copy.updated_at|date:"M j, Y, P T" }}</span>
+      <details><summary>Discard copy</summary><p>This removes the shared draft for all editors.</p><button type="submit" name="_discard_copy" class="desk-button">Confirm discard</button></details>
+    </div>
+    {% if desk_conflict %}<p class="errornote">The saved version changed since this copy was created. Keep your edits elsewhere before discarding and starting again.</p>{% endif %}
+  {% endif %}
+{% endblock %}
+{% block submit_buttons_top %}
+  {% if opts.model_name == "post" %}{% scheduling_enabled as enabled %}{% endif %}
+  {% if desk_copy %}<p class="desk-copy-note">Working copy · {{ desk_copy.editor|default:"Former editor" }} · {{ desk_copy.updated_at|date:"M j, Y, P T" }}</p>{% endif %}
+  <div class="desk-actions" data-scheduled="{{ enabled|yesno:'yes,no' }}" data-protected="{{ desk_protected|yesno:'yes,no' }}" data-original="{{ desk_original }}" data-trashed="{{ original.is_deleted|yesno:'yes,no' }}">{{ block.super }}</div>
+{% endblock %}

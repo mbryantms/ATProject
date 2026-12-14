@@ -1,5 +1,5 @@
 /**
- * The asset drawer: a collapsible panel beside the markdown editor for
+ * The asset drawer: a dialog opened from the editor toolbar for
  * browsing, uploading, and editing assets without leaving the page.
  *
  * Two tabs — "This post" (the owner's attachment rows, live) and
@@ -9,6 +9,7 @@
  * onto the drawer) go through the same endpoint as editor paste/drop.
  */
 
+import { sendUpload } from './upload-progress.js';
 import { invalidateAssetInfo } from './asset-hover.js';
 
 function csrfToken() {
@@ -46,38 +47,35 @@ export function mountAssetDrawer(options) {
   const { view, panelUrl, uploadUrl, updateUrl, attachUrl, getOwnerId, getOwnerType } =
     options;
 
-  let currentTab = getOwnerId() ? 'attached' : 'library';
+  let currentTab = 'library';
   let query = '';
   let typeFilter = '';
   let offset = 0;
   let data = { attached: [], library: [], library_total: 0 };
-  let loaded = false;
   let searchTimer = null;
-  // Multi-select for "insert as gallery": keys survive tab switches and refreshes.
-  const selected = new Set();
+  let requestId = 0;
+  let uploading = false;
+  const selected = new Map();
   let galleryLayout = 'wall';
-
-  // --- Layout: wrap the editor and hang the drawer beside it ---
-  const editorDom = view.dom;
-  let wrapper = editorDom.parentElement;
-  if (!wrapper.classList.contains('atp-editor-flex')) {
-    wrapper = el('div', 'atp-editor-flex');
-    editorDom.parentNode.insertBefore(wrapper, editorDom);
-    wrapper.appendChild(editorDom);
-  }
-
-  const drawer = el('aside', 'atp-asset-drawer collapsed');
-  wrapper.appendChild(drawer);
-
-  const toggle = el('button', 'atp-drawer-toggle', 'Assets');
+  const drawer = el('dialog', 'atp-asset-drawer');
+  drawer.setAttribute('aria-label', 'Media');
+  document.body.append(drawer);
+  const toggle = el('button', 'atp-drawer-toggle', 'Media');
   toggle.type = 'button';
-  toggle.title = 'Show/hide the asset drawer';
+  const toolbar = document.querySelector('.desk-bar');
+  const studio = document.querySelector('[data-studio-media]');
+  if (studio) {
+    studio.addEventListener('click', () => toggle.click());
+  } else if (toolbar)
+    toolbar.insertBefore(toggle, toolbar.querySelector('[data-md-helper-open]'));
+  else view.dom.before(toggle);
   toggle.addEventListener('click', () => {
-    drawer.classList.toggle('collapsed');
-    if (!drawer.classList.contains('collapsed') && !loaded) refresh();
+    offset = 0;
+    drawer.showModal();
+    search.focus();
+    if (!uploading) refresh();
   });
-  drawer.appendChild(toggle);
-
+  drawer.addEventListener('close', () => clearTimeout(pollTimer));
   const body = el('div', 'atp-drawer-body');
   drawer.appendChild(body);
 
@@ -85,11 +83,18 @@ export function mountAssetDrawer(options) {
   const header = el('div', 'atp-drawer-header');
   body.appendChild(header);
 
+  const heading = el('div', 'desk-heading');
+  const close = el('button', '', 'Close');
+  close.type = 'button';
+  close.onclick = () => drawer.close();
+  heading.append(el('strong', '', 'Media'), close);
+  header.append(heading);
+  const owner = getOwnerType() === 'page' ? 'page' : 'post';
   const tabs = el('div', 'atp-drawer-tabs');
   header.appendChild(tabs);
   const tabButtons = {};
   for (const [id, label] of [
-    ['attached', 'This post'],
+    ['attached', 'This ' + owner],
     ['library', 'Library'],
   ]) {
     const b = el('button', 'atp-drawer-tab', label);
@@ -107,6 +112,7 @@ export function mountAssetDrawer(options) {
 
   const search = el('input', 'atp-drawer-search');
   search.type = 'search';
+  search.setAttribute('aria-label', 'Search media');
   search.placeholder = 'Search key or title…';
   search.addEventListener('input', () => {
     clearTimeout(searchTimer);
@@ -119,6 +125,7 @@ export function mountAssetDrawer(options) {
   controls.appendChild(search);
 
   const typeSelect = el('select', 'atp-drawer-type');
+  typeSelect.setAttribute('aria-label', 'Media type');
   for (const [value, label] of [
     ['', 'All types'],
     ['image', 'Images'],
@@ -147,14 +154,28 @@ export function mountAssetDrawer(options) {
     uploadFiles(Array.from(uploadInput.files || []));
     uploadInput.value = '';
   });
-  const uploadBtn = el('button', 'atp-drawer-upload', 'Upload');
+  const uploadBtn = el('button', 'atp-drawer-upload', 'Upload files');
   uploadBtn.type = 'button';
   uploadBtn.addEventListener('click', () => uploadInput.click());
-  controls.appendChild(uploadBtn);
-  controls.appendChild(uploadInput);
+  if (uploadUrl) controls.appendChild(uploadBtn);
+  if (uploadUrl) controls.appendChild(uploadInput);
 
   const status = el('div', 'atp-drawer-status');
+  header.append(
+    el(
+      'p',
+      'desk-note',
+      (uploadUrl
+        ? 'Drop or upload files here. Uploads save immediately as public media. Use Sources for private archives. '
+        : '') +
+        'Insert adds Markdown. Attach links media immediately. Select images for a gallery.',
+    ),
+  );
+  status.setAttribute('role', 'status');
   body.appendChild(status);
+  const feedback = el('div', 'atp-drawer-status');
+  feedback.setAttribute('role', 'status');
+  body.appendChild(feedback);
 
   const selection = el('div', 'atp-drawer-selection');
   selection.hidden = true;
@@ -189,7 +210,7 @@ export function mountAssetDrawer(options) {
   }
 
   async function refresh() {
-    loaded = true;
+    const id = ++requestId;
     setStatus('Loading…');
     const params = new URLSearchParams();
     const ownerId = getOwnerId();
@@ -204,44 +225,80 @@ export function mountAssetDrawer(options) {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const payload = await res.json();
+      if (id !== requestId) return false;
       if (offset > 0) {
         payload.library = data.library.concat(payload.library);
       }
       data = payload;
       setStatus('');
     } catch (err) {
+      if (id !== requestId) return false;
       setStatus(`Could not load assets: ${err.message}`, true);
-      return;
+      return false;
     }
     render();
+    return true;
   }
 
   async function uploadFiles(files) {
-    if (!files.length) return;
-    setStatus(`Uploading ${files.length} file(s)…`);
+    if (!files.length || uploading) return;
+    if (!uploadUrl) {
+      setStatus('Upload permission is required.', true);
+      return;
+    }
+    uploading = uploadBtn.disabled = true;
+    const textarea = document.querySelector('textarea[data-cm-markdown-editor]');
+    textarea.dataset.uploading = Number(textarea.dataset.uploading || 0) + 1;
+    clearTimeout(pollTimer);
+    const failures = [];
+    const retryFiles = [];
+    let done = 0;
+    feedback.classList.remove('error');
     for (const file of files) {
+      done++;
+      feedback.replaceChildren();
       const form = new FormData();
       form.append('file', file, file.name);
       const ownerId = getOwnerId();
       if (ownerId) form.append('object_id', ownerId);
       form.append('owner_type', getOwnerType());
       try {
-        const res = await fetch(uploadUrl, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'X-CSRFToken': csrfToken() },
-          body: form,
-        });
+        const res = await sendUpload(
+          uploadUrl,
+          form,
+          csrfToken(),
+          file.name + ' (' + done + ' of ' + files.length + ')',
+          feedback,
+        );
         const result = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
         invalidateAssetInfo();
       } catch (err) {
-        setStatus(`${file.name}: ${err.message}`, true);
-        return;
+        retryFiles.push(file);
+        failures.push(file.name + ' — ' + err.message);
       }
     }
-    setStatus('');
+    clearTimeout(searchTimer);
+    search.value = query = typeSelect.value = typeFilter = '';
     offset = 0;
+    currentTab = getOwnerId() ? 'attached' : 'library';
+    feedback.classList.toggle('error', !!failures.length);
+    feedback.textContent =
+      done -
+      failures.length +
+      ' of ' +
+      files.length +
+      ' uploaded. ' +
+      failures.join(' · ');
+    if (failures.length) {
+      const retry = el('button', 'atp-drawer-btn');
+      retry.type = 'button';
+      retry.textContent = 'Retry failed uploads';
+      retry.onclick = () => uploadFiles(retryFiles);
+      feedback.append(' ', retry);
+    }
+    uploading = uploadBtn.disabled = false;
+    textarea.dataset.uploading = Number(textarea.dataset.uploading) - 1;
     await refresh();
     startRenditionPolling();
   }
@@ -252,8 +309,16 @@ export function mountAssetDrawer(options) {
   let pollTimer = null;
   function startRenditionPolling(remaining = 6) {
     clearTimeout(pollTimer);
-    if (remaining <= 0) return;
+    if (remaining <= 0 || !drawer.open) return;
     pollTimer = setTimeout(async () => {
+      if (
+        !drawer.open ||
+        drawer.querySelector('.atp-card-edit') ||
+        offset ||
+        uploading ||
+        selected.size
+      )
+        return;
       invalidateAssetInfo();
       await refresh();
       const stillPending = data.attached
@@ -270,19 +335,13 @@ export function mountAssetDrawer(options) {
   }
 
   function selectedItems() {
-    const byKey = new Map();
-    for (const item of data.attached.concat(data.library)) {
-      if (!byKey.has(item.key)) byKey.set(item.key, item);
-    }
-    return Array.from(selected)
-      .map((key) => byKey.get(key))
-      .filter(Boolean);
+    return Array.from(selected.values());
   }
 
   function renderSelection() {
     const items = selectedItems();
     selection.replaceChildren();
-    selection.hidden = items.length < 2;
+    selection.hidden = items.length === 0;
     if (selection.hidden) return;
 
     selection.appendChild(
@@ -290,6 +349,7 @@ export function mountAssetDrawer(options) {
     );
 
     const layoutSelect = el('select', 'atp-drawer-type');
+    layoutSelect.setAttribute('aria-label', 'Gallery layout');
     for (const layout of GALLERY_LAYOUTS) {
       const opt = el('option', null, layout);
       opt.value = layout;
@@ -312,6 +372,7 @@ export function mountAssetDrawer(options) {
       selected.clear();
       render();
     });
+    insert.disabled = items.length < 2;
     selection.appendChild(insert);
 
     const clear = el('button', 'atp-card-btn', 'Clear');
@@ -329,6 +390,7 @@ export function mountAssetDrawer(options) {
       changes: { from: sel.from, to: sel.to, insert: text },
       selection: { anchor: sel.from + text.length },
     });
+    drawer.close();
     view.focus();
   }
 
@@ -348,6 +410,7 @@ export function mountAssetDrawer(options) {
       invalidateAssetInfo();
       Object.assign(item, result, { alias: item.alias, attached: item.attached });
       card.replaceWith(buildCard(item));
+      feedback.textContent = 'Shared media details saved.';
     } catch (err) {
       setStatus(`Save failed: ${err.message}`, true);
     }
@@ -370,6 +433,11 @@ export function mountAssetDrawer(options) {
         throw new Error(result.error || `HTTP ${res.status}`);
       }
       invalidateAssetInfo();
+      offset = 0;
+      currentTab = 'attached';
+      query = search.value = typeFilter = typeSelect.value = '';
+      feedback.textContent =
+        'Attached to this ' + owner + '. Insert to add it to the text.';
       refresh();
     } catch (err) {
       setStatus(`Attach failed: ${err.message}`, true);
@@ -398,15 +466,19 @@ export function mountAssetDrawer(options) {
 
   function buildEditForm(item, card) {
     const form = el('div', 'atp-card-edit');
+    form.append(
+      el('p', 'desk-note', 'Changes here affect this media item across the site.'),
+    );
     const fields = [
       ['title', 'Title', item.title || ''],
-      ['alt_text', 'Alt text', item.alt_text || ''],
-      ['caption', 'Caption', item.caption || ''],
+      ['alt_text', 'Alt text', item.shared_alt_text ?? item.alt_text ?? ''],
+      ['caption', 'Caption', item.shared_caption ?? item.caption ?? ''],
     ];
     const inputs = {};
     for (const [name, label, value] of fields) {
       form.appendChild(el('label', null, label));
       const input = el(name === 'caption' ? 'textarea' : 'input', null);
+      input.setAttribute('aria-label', label);
       input.value = value;
       inputs[name] = input;
       form.appendChild(input);
@@ -431,6 +503,11 @@ export function mountAssetDrawer(options) {
       form.appendChild(el('label', null, 'Focal point (click to set)'));
       const fpWrap = el('div', 'atp-fp-wrap');
       const img = el('img', 'atp-fp-img');
+      img.addEventListener(
+        'error',
+        () => fpWrap.replaceWith(el('p', 'desk-note', 'Preview unavailable.')),
+        { once: true },
+      );
       img.src = item.thumb;
       img.alt = '';
       fpWrap.appendChild(img);
@@ -478,7 +555,7 @@ export function mountAssetDrawer(options) {
       pick.setAttribute('aria-label', `Select ${item.title || item.key} for a gallery`);
       pick.checked = selected.has(item.key);
       pick.addEventListener('change', () => {
-        if (pick.checked) selected.add(item.key);
+        if (pick.checked) selected.set(item.key, item);
         else selected.delete(item.key);
         renderSelection();
       });
@@ -487,6 +564,11 @@ export function mountAssetDrawer(options) {
 
     if (item.thumb && item.asset_type === 'image') {
       const img = el('img', 'atp-card-thumb');
+      img.addEventListener(
+        'error',
+        () => img.replaceWith(el('span', 'atp-card-thumb placeholder', 'No preview')),
+        { once: true },
+      );
       img.src = item.thumb;
       img.alt = '';
       img.loading = 'lazy';
@@ -511,13 +593,7 @@ export function mountAssetDrawer(options) {
 
     const copy = el('button', 'atp-card-btn', 'Copy ref');
     copy.type = 'button';
-    copy.addEventListener('click', () => {
-      navigator.clipboard?.writeText(referenceFor(item));
-      copy.textContent = 'Copied';
-      setTimeout(() => {
-        copy.textContent = 'Copy ref';
-      }, 1200);
-    });
+    copy.dataset.clipboardText = referenceFor(item);
     actions.appendChild(copy);
 
     const edit = el('button', 'atp-card-btn', 'Edit');
@@ -527,9 +603,9 @@ export function mountAssetDrawer(options) {
       if (existing) existing.remove();
       else card.appendChild(buildEditForm(item, card));
     });
-    actions.appendChild(edit);
+    if (updateUrl) actions.appendChild(edit);
 
-    if (!item.attached && getOwnerId()) {
+    if (attachUrl && !item.attached && getOwnerId()) {
       const attach = el('button', 'atp-card-btn', 'Attach');
       attach.type = 'button';
       attach.addEventListener('click', () => attachAsset(item));
@@ -542,20 +618,33 @@ export function mountAssetDrawer(options) {
   function render() {
     for (const [id, b] of Object.entries(tabButtons)) {
       b.classList.toggle('active', id === currentTab);
+      b.setAttribute('aria-pressed', String(id === currentTab));
     }
     tabButtons.attached.style.display = getOwnerId() ? '' : 'none';
 
     list.replaceChildren();
     footer.replaceChildren();
 
-    const items = currentTab === 'attached' ? data.attached : data.library;
+    const items =
+      currentTab === 'attached'
+        ? data.attached.filter(
+            (item) =>
+              (!typeFilter || item.asset_type === typeFilter) &&
+              [item.alias, item.key, item.title].some((v) =>
+                v?.toLowerCase().includes(query.toLowerCase()),
+              ),
+          )
+        : data.library;
+    for (const item of items) if (selected.has(item.key)) selected.set(item.key, item);
     if (!items.length) {
       list.appendChild(
         el(
           'div',
           'atp-drawer-empty',
           currentTab === 'attached'
-            ? 'Nothing attached to this post yet.'
+            ? query || typeFilter
+              ? 'No matching attachments.'
+              : 'Nothing attached yet. Choose an item from Library.'
             : 'No assets match.',
         ),
       );
@@ -570,9 +659,11 @@ export function mountAssetDrawer(options) {
         `Load more (${data.library.length}/${data.library_total})`,
       );
       more.type = 'button';
-      more.addEventListener('click', () => {
+      more.addEventListener('click', async () => {
+        more.disabled = true;
         offset = data.library.length;
-        refresh();
+        await refresh();
+        more.disabled = false;
       });
       footer.appendChild(more);
     }

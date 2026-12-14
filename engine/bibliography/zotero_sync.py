@@ -13,8 +13,10 @@ We use zot.top() to fetch only top-level items, not zot.items() which returns ev
 """
 
 import logging
+from contextlib import contextmanager
 
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -39,7 +41,33 @@ def get_zotero_client():
     )
 
 
-def sync_zotero_library(
+@contextmanager
+def track_sync(scope):
+    from engine.models import SyncRun
+
+    run = SyncRun.objects.create(scope=scope)
+    counts = {}
+    try:
+        yield counts
+    except Exception:
+        counts["errors"] = counts.get("errors", 0) + 1
+        raise
+    finally:
+        run.counts = {k: v for k, v in counts.items() if isinstance(v, int)}
+        run.finished = timezone.now()
+        run.save(update_fields=["counts", "finished"])
+
+
+def sync_zotero_library(full=False, dry_run=False, download_attachments=True):
+    if dry_run:
+        return _sync_library(full, True, download_attachments)
+    with track_sync("Full library" if full else "Incremental") as totals:
+        stats = _sync_library(full, False, download_attachments)
+        totals.update(stats)
+        return stats
+
+
+def _sync_library(
     full: bool = False,
     dry_run: bool = False,
     download_attachments: bool = True,
@@ -94,6 +122,9 @@ def sync_zotero_library(
     # We paginate manually instead.
     try:
         items = []
+        # Capture the library watermark before pagination and attachment requests.
+        # Later edits will then be picked up by the next incremental run.
+        new_version = zot.last_modified_version() if not dry_run else None
         result = zot.top(**kwargs)
         if isinstance(result, dict):
             items.extend(result.get("items", []))
@@ -115,7 +146,11 @@ def sync_zotero_library(
     logger.info("Fetched %d top-level items from Zotero", len(items))
 
     # Get existing keys for collision avoidance
+    from engine.models import CitationAlias
+
     existing_keys = set(Source.all_objects.values_list("citation_key", flat=True))
+    existing_keys.update(CitationAlias.objects.values_list("key", flat=True))
+    stats["conflicts"] = 0
 
     for item in items:
         try:
@@ -134,12 +169,15 @@ def sync_zotero_library(
     # Update sync version
     if not dry_run and stats["errors"] == 0:
         try:
-            new_version = zot.last_modified_version()
+            from django.core.cache import cache
+
             SiteSettings.objects.filter(pk=1).update(
                 zotero_last_sync_version=new_version,
                 zotero_last_sync_at=timezone.now(),
             )
+            cache.delete("site_settings")
         except Exception:
+            stats["errors"] += 1
             logger.exception("Failed to update sync version")
 
     return stats
@@ -162,10 +200,12 @@ def _process_zotero_item(
     )
     from engine.models import Source
 
-    item_id = csl_item.get("id", "")
+    item_id = csl_item.get("id") or ""
 
     # Check if we already have this Zotero item
     zotero_key = str(item_id)
+    if not zotero_key:
+        raise ValueError("Missing Zotero identity")
     existing = Source.all_objects.filter(zotero_key=zotero_key).first()
 
     if existing:
@@ -174,11 +214,7 @@ def _process_zotero_item(
             stats["updated"] += 1
             return None
 
-        _update_source_from_csl(existing, csl_item)
-        existing.zotero_raw = csl_item
-        existing.save()
-        stats["updated"] += 1
-        return existing
+        return import_existing(existing, csl_item, stats)
     else:
         # Create new source
         if dry_run:
@@ -202,6 +238,82 @@ def _process_zotero_item(
         source.save()
         stats["created"] += 1
         return source
+
+
+def incoming_changes(source, incoming):
+    """Compare the last reviewed remote copy with the next remote snapshot."""
+    from engine.models import Source
+
+    base = Source()
+    proposed = Source()
+    _update_source_from_csl(base, source.zotero_raw or {})
+    _update_source_from_csl(proposed, incoming)
+    fields = (
+        "title",
+        "source_type",
+        "authors",
+        "editors",
+        "translators",
+        "container_title",
+        "publisher",
+        "publisher_place",
+        "volume",
+        "issue",
+        "page",
+        "edition",
+        "issued_date",
+        "accessed_date",
+        "doi",
+        "isbn",
+        "issn",
+        "url",
+        "abstract",
+        "language",
+    )
+    for field in fields:
+        local = getattr(source, field)
+        previous = getattr(base, field)
+        remote = getattr(proposed, field)
+        if remote == local or (source.zotero_raw and remote == previous):
+            continue
+        if not source.zotero_raw and not remote:
+            continue
+        yield {
+            "name": field,
+            "local": local,
+            "remote": remote,
+            "previous": previous,
+            "conflict": local != previous if source.zotero_raw else bool(local),
+        }
+
+
+@transaction.atomic
+def import_existing(source, incoming, stats):
+    from engine.models import Source, ZoteroProposal
+
+    current = (
+        Source.objects.select_for_update()
+        .filter(pk=source.pk, zotero_key=source.zotero_key)
+        .first()
+    )
+    if not current:
+        stats["skipped"] = stats.get("skipped", 0) + 1
+        return None
+    changes = list(incoming_changes(current, incoming))
+    if any(c["conflict"] for c in changes):
+        ZoteroProposal.objects.update_or_create(
+            source=current, defaults={"incoming": incoming}
+        )
+        stats["conflicts"] = stats.get("conflicts", 0) + 1
+        return None
+    for change in changes:
+        setattr(current, change["name"], change["remote"])
+    current.zotero_raw = incoming
+    current.full_clean()
+    current.save()
+    ZoteroProposal.objects.filter(source=current).delete()
+    stats["updated"] = stats.get("updated", 0) + 1
+    return current
 
 
 def _download_attachments(zot, source, stats: dict) -> None:

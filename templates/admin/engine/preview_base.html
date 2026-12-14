@@ -1,0 +1,21 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ preview_theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ post.title }}</title>
+  <link rel="stylesheet" href="{% static 'css/dist/base.css' %}">
+  <link rel="stylesheet" href="{% static 'css/dist/image-focus.css' %}">
+  <link rel="stylesheet" href="{% static 'css/dist/bibliography.css' %}">
+</head>
+<body class="article-view">
+  <main>
+    <article id="content">
+      <header><h1>{% block page_title %}{% endblock %}</h1></header>
+      {% if not preview_page %}{% block page-metadata %}{% endblock %}{% endif %}
+      {% block content %}{% endblock %}
+    </article>
+  </main>
+</body>
+</html>

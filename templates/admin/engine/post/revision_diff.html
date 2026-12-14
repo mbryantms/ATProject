@@ -10,7 +10,7 @@
 
 {% block extrahead %}
 {{ block.super }}
-<style nonce="{{ csp_nonce }}">
+<style {% csp_nonce_attr %}>
   /* Layout chrome — uses Django admin CSS variables, so light + dark mode
    * inherit the right palette automatically. */
   .revision-header {
@@ -120,6 +120,13 @@
     color: var(--body-fg);
   }
   .restore-form p { margin: 0; flex: 1; }
+  .revision-sidebar { max-height: 12rem; overflow: auto; }
+  .desk-compare select { max-width: 100%; }
+  .revision-header, .restore-form { overflow-wrap: anywhere; }
+  @media (max-width: 767px) {
+    .revision-sidebar { float: none; width: auto; margin: 0 0 12px; }
+    .restore-form { flex-direction: column; align-items: flex-start; }
+  }
 </style>
 {% endblock %}
 
@@ -155,16 +162,28 @@
   </div>
 </div>
 
+<form method="get" class="desk-compare">
+  <label for="compare">Compare</label>
+  <select id="compare" name="compare">
+    <option value="">Previous version</option>
+    {% for rev in all_revisions %}{% if rev.pk != revision.pk %}
+      <option value="{{ rev.pk }}"{% if rev.pk == prev_revision.pk %} selected{% endif %}>v{{ rev.version }} · {{ rev.created_at|date:"M j, Y, P" }}</option>
+    {% endif %}{% endfor %}
+  </select>
+  <button type="submit" class="desk-button">Compare with v{{ revision.version }}</button>
+</form>
+{% if prev_revision.editorial_note %}<p><strong>v{{ prev_revision.version }}</strong> · {{ prev_revision.editorial_note }}</p>{% endif %}
+{% if revision.editorial_note %}<p><strong>v{{ revision.version }}</strong> · {{ revision.editorial_note }}</p>{% endif %}
 <div class="diff-container">
   {{ diff_html }}
 </div>
 
-{% if revision.version != post.version %}
+{% if can_restore and revision.version != post.version %}
 <form class="restore-form" method="post" action="{{ restore_url }}">
   {% csrf_token %}
-  <p>Restore the post content to this revision (v{{ revision.version }})? This will create a new revision with the current content first.</p>
-  <button type="submit" class="mk-btn mk-btn--danger"
-          onclick="return confirm('Restore to v{{ revision.version }}? The current content will be saved as a new revision.');">
+  <input type="hidden" name="_restore_version" value="{{ restore_version }}">
+  <p>Restore the post content to this revision (v{{ revision.version }})? Only the Markdown body is restored. Published posts open as a working copy.</p>
+  <button type="submit" class="mk-btn mk-btn--danger">
     Restore this version
   </button>
 </form>

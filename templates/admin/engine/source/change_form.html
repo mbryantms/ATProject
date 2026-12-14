@@ -1,19 +1,26 @@
 {% extends "admin/change_form.html" %}
-
+{% block form_top %}
+  {{ block.super }}
+  {% if has_change_permission and original or has_add_permission and not original %}
+    <div id="research-tools" data-cite-url="{% url 'admin:engine_post_autocomplete_citations' %}"
+         data-cite-create-url="{% url 'admin:engine_post_create_source' %}" data-key="{{ original.citation_key|default:'' }}"></div>
+  {% endif %}
+{% endblock %}
+{% block inline_field_sets %}
+  {% if inline_admin_formsets %}
+    <p id="archive-guide" class="desk-note">
+      {% if archive_ready %}Private archive · restricted to authorized staff. Enable sharing only with permission. Reader access ends when the last live public citation expires. You can’t recall downloads or remove legacy public copies by turning sharing off.
+      {% else %}Uploads are unavailable. Configure separate private archive storage before attaching files. Keep unpublished evidence out of public media.{% endif %}
+    </p>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
 {% block submit_buttons_bottom %}
-    {{ block.super }}
-    {% if original %}
-        <div class="submit-row mk-source-tools">
-            {% if original.doi %}
-                <input type="submit" value="Fetch metadata from DOI" name="_fetch_doi">
-            {% endif %}
-            {% if original.url %}
-                <input type="submit" value="Fetch metadata from URL" name="_fetch_url">
-                <input type="submit" value="Check URL health now" name="_check_url">
-            {% endif %}
-            {% if not original.doi and not original.url %}
-                <span class="mk-muted">Add a DOI or URL (and save) to enable metadata fetching.</span>
-            {% endif %}
-        </div>
-    {% endif %}
+  {{ block.super }}
+  {% if original.url and has_change_permission %}
+    <div class="submit-row mk-source-tools">
+      <input type="submit" value="Save and check URL" name="_check_url">
+      <span>Saves all edits and contacts the site to check the link.</span>
+    </div>
+  {% endif %}
 {% endblock %}

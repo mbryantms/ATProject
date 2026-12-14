@@ -14,8 +14,6 @@
 
 import { snippet } from '@codemirror/autocomplete';
 
-const MAX_RESULTS = 60;
-
 function flatten(sections) {
   const items = [];
   (sections || []).forEach((section) => {
@@ -54,10 +52,9 @@ export function mountCheatsheetPalette(view, sections) {
   if (!items.length) return null;
 
   // --- Build the overlay once ------------------------------------------------
-  const overlay = document.createElement('div');
+  const overlay = document.createElement('dialog');
   overlay.className = 'mdh-overlay';
-  overlay.hidden = true;
-  overlay.setAttribute('role', 'dialog');
+
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-label', 'Markdown helper');
 
@@ -85,8 +82,48 @@ export function mountCheatsheetPalette(view, sections) {
   list.className = 'mdh-list';
   list.setAttribute('role', 'listbox');
 
-  panel.appendChild(header);
-  panel.appendChild(list);
+  const title = document.createElement('div');
+  title.className = 'desk-heading';
+  title.innerHTML =
+    '<strong>Markdown help</strong><button type="button">Close</button>';
+  title.querySelector('button').onclick = close;
+  header.prepend(title);
+  const columns = document.createElement('div');
+  columns.className = 'mdh-columns';
+  const topics = document.createElement('nav');
+  topics.setAttribute('aria-label', 'Markdown topics');
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Markdown topic');
+  let topic = '';
+  const labels = ['', ...new Set(items.map((item) => item.section))];
+  for (const label of labels) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.value = label;
+    b.textContent = label || 'All topics';
+    b.onclick = () => chooseTopic(label);
+    topics.append(b);
+    select.add(new Option(b.textContent, label));
+  }
+  select.onchange = () => chooseTopic(select.value);
+  function chooseTopic(value) {
+    topic = value;
+    select.value = value;
+    render(input.value);
+    list.scrollTop = 0;
+    input.focus({ preventScroll: true });
+  }
+  list.id = 'mdh-results';
+  list.setAttribute('aria-label', 'Matching syntax');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-controls', list.id);
+  const count = document.createElement('span');
+  count.setAttribute('role', 'status');
+  title.querySelector('strong').append(count);
+  header.append(select);
+  columns.append(topics, list);
+  panel.append(header, columns);
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
 
@@ -96,9 +133,16 @@ export function mountCheatsheetPalette(view, sections) {
   function render(query) {
     const q = query.trim().toLowerCase();
     const terms = q ? q.split(/\s+/) : [];
-    filtered = items
-      .filter((it) => terms.every((t) => it.haystack.includes(t)))
-      .slice(0, MAX_RESULTS);
+    const matches = items.filter((it) => terms.every((t) => it.haystack.includes(t)));
+    const inTopic = (label) => matches.filter((it) => !label || it.section === label);
+    filtered = inTopic(topic);
+    count.textContent = ' · ' + filtered.length;
+    Array.from(topics.children).forEach((b, i) => {
+      const text = (b.value || 'All topics') + ' (' + inTopic(b.value).length + ')';
+      b.textContent = select.options[i].textContent = text;
+      b.setAttribute('aria-pressed', String(topic === b.value));
+    });
+    input.removeAttribute('aria-activedescendant');
     active = 0;
     list.innerHTML = '';
 
@@ -115,7 +159,7 @@ export function mountCheatsheetPalette(view, sections) {
       if (it.section !== lastSection) {
         const head = document.createElement('li');
         head.className = 'mdh-section';
-        head.textContent = `${it.icon} ${it.section}`.trim();
+        head.textContent = it.section;
         head.setAttribute('aria-hidden', 'true');
         list.appendChild(head);
         lastSection = it.section;
@@ -124,6 +168,8 @@ export function mountCheatsheetPalette(view, sections) {
       li.className = 'mdh-item';
       li.setAttribute('role', 'option');
       li.dataset.idx = String(idx);
+      li.id = 'mdh-' + idx;
+      li.setAttribute('aria-disabled', String(!it.insert));
       if (!it.insert) li.classList.add('mdh-item--info');
       li.innerHTML =
         `<code class="mdh-syntax">${escapeText(it.syntax)}</code>` +
@@ -148,6 +194,7 @@ export function mountCheatsheetPalette(view, sections) {
       node.classList.toggle('mdh-item--active', on);
       if (on) {
         node.setAttribute('aria-selected', 'true');
+        input.setAttribute('aria-activedescendant', node.id);
         node.scrollIntoView({ block: 'nearest' });
       } else {
         node.removeAttribute('aria-selected');
@@ -169,7 +216,7 @@ export function mountCheatsheetPalette(view, sections) {
 
   function choose(idx) {
     const it = filtered[idx];
-    if (!it) return;
+    if (!it?.insert) return;
     if (it.insert) {
       // Collapse to the selection end so we never clobber selected text,
       // then let snippet() lay in the template + tab-stops.
@@ -177,29 +224,34 @@ export function mountCheatsheetPalette(view, sections) {
       snippet(it.insert)(view, null, at, at);
     }
     close();
+    view.focus();
   }
 
   function open() {
-    if (!overlay.hidden) return;
-    overlay.hidden = false;
+    if (overlay.open || document.querySelector('dialog[open]')) return;
+    overlay.showModal();
+    topic = select.value = '';
     input.value = '';
     render('');
     input.focus();
   }
 
   function close() {
-    if (overlay.hidden) return;
-    overlay.hidden = true;
-    view.focus();
+    if (!overlay.open) return;
+    // Native dialog dismissal returns focus to the button or shortcut origin.
+    overlay.close();
   }
 
   function toggle() {
-    if (overlay.hidden) open();
+    if (!overlay.open) open();
     else close();
   }
 
   // --- Wiring ----------------------------------------------------------------
-  input.addEventListener('input', () => render(input.value));
+  input.addEventListener('input', () => {
+    render(input.value);
+    list.scrollTop = 0;
+  });
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') {

@@ -12,10 +12,13 @@ import re
 
 from django.contrib import admin, messages
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.db import transaction
+from django.forms.models import BaseInlineFormSet
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 
@@ -35,10 +38,14 @@ from engine.models import (
     PostRevision,
     PostSimilarity,
     PostSlugHistory,
+    PostWorkingCopy,
 )
 
+from . import research
 from .display import admin_change_link
 from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin
+from .operations import EditorialFilter
+from .working_copy import WorkingCopyMixin, live_version
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +251,18 @@ EDITOR_INLINE_CLASSES = [
     {"name": "sortable", "detail": "Sortable table"},
 ]
 EDITOR_INLINE_CLASSES += dropcaps.editor_inline_classes()
+
+
+class OwnedInlineFormSet(BaseInlineFormSet):
+    """Reuse the parent for inline labels without joining its entire article per row."""
+
+    def add_fields(self, form, index):
+        super().add_fields(form, index)
+        if (
+            self.instance.pk is not None
+            and getattr(form.instance, self.fk.attname) == self.instance.pk
+        ):
+            self.fk.set_cached_value(form.instance, self.instance)
 
 
 class ContentAssetInline(admin.StackedInline):
@@ -459,6 +478,7 @@ class PostAssetInline(ContentAssetInline):
         ),
     ]
     model = PostAsset
+    formset = OwnedInlineFormSet
     verbose_name = "Asset"
     verbose_name_plural = "Post Assets"
 
@@ -540,6 +560,7 @@ class PostSimilarityInline(admin.TabularInline):
 
 class PostRevisionInline(admin.TabularInline):
     model = PostRevision
+    formset = OwnedInlineFormSet
     extra = 0
     can_delete = False
     max_num = 0
@@ -547,8 +568,20 @@ class PostRevisionInline(admin.TabularInline):
     verbose_name = "Revision"
     verbose_name_plural = "Revision History"
 
-    fields = ("version_link", "created_by", "created_at", "size_display")
-    readonly_fields = ("version_link", "created_by", "created_at", "size_display")
+    fields = (
+        "version_link",
+        "created_by",
+        "created_at",
+        "editorial_note",
+        "size_display",
+    )
+    readonly_fields = (
+        "version_link",
+        "created_by",
+        "created_at",
+        "editorial_note",
+        "size_display",
+    )
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -563,6 +596,7 @@ class PostRevisionInline(admin.TabularInline):
         return (
             super()
             .get_queryset(request)
+            .select_related("created_by")
             .defer("content_markdown")
             .annotate(_md_len=Length("content_markdown"))
         )
@@ -590,6 +624,7 @@ class PostRevisionInline(admin.TabularInline):
 
 class PostCitationInline(admin.TabularInline):
     model = PostCitation
+    formset = OwnedInlineFormSet
     extra = 0
     fields = ("source_display", "position", "annotation")
     readonly_fields = ("source_display", "position")
@@ -599,7 +634,18 @@ class PostCitationInline(admin.TabularInline):
 
     def get_queryset(self, request):
         # source_display reads obj.source.* — avoid a query per citation row.
-        return super().get_queryset(request).select_related("source")
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("source")
+            .defer(
+                "source__zotero_raw",
+                "source__csl_json",
+                "source__abstract",
+                "source__search_vector",
+                "source__note",
+            )
+        )
 
     @admin.display(description="Source")
     def source_display(self, obj):
@@ -623,6 +669,7 @@ class PostFurtherReadingInline(admin.TabularInline):
     """Curated Further Reading list — fully editable, unlike Cited Sources."""
 
     model = PostFurtherReading
+    formset = OwnedInlineFormSet
     extra = 0
     fields = ("source", "position", "note")
     autocomplete_fields = ("source",)
@@ -631,14 +678,25 @@ class PostFurtherReadingInline(admin.TabularInline):
     verbose_name_plural = "Further Reading (curated)"
 
     def get_queryset(self, request):
-        return super().get_queryset(request).select_related("source")
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("source")
+            .defer(
+                "source__zotero_raw",
+                "source__csl_json",
+                "source__abstract",
+                "source__search_vector",
+                "source__note",
+            )
+        )
 
 
 # --------------------------
 # Post admin
 # --------------------------
 @admin.register(Post)
-class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
+class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
     inlines = [
         PostAssetInline,
         PostCitationInline,
@@ -648,6 +706,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         PostRevisionInline,
     ]
     save_on_top = True
+
     date_hierarchy = "published_at"
 
     class Media:
@@ -671,6 +730,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     )
 
     list_filter = (
+        EditorialFilter,
         "render_pending",
         "research_review",
         "status",
@@ -693,7 +753,8 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     # unindexed ILIKE '%term%' over the full body (the search_vector GIN index
     # can't serve it), which is slow at scale. Body text is searchable through
     # the site's full-text search; these fields identify a post for editing.
-    search_fields = ("title", "subtitle", "description", "slug")
+    search_fields = ("title", "subtitle", "description", "slug", "author__username")
+    search_help_text = "Search titles, descriptions, slugs or author usernames."
     ordering = ("-is_pinned", "pin_order", "-published_at", "-created_at")
     list_select_related = ("author", "series")
 
@@ -753,6 +814,11 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "export_posts_csv",
     )
 
+    def get_changeform_initial_data(self, request):
+        initial = super().get_changeform_initial_data(request)
+        initial.setdefault("author", request.user.pk)
+        return initial
+
     # Slug from title is handy for editors
     prepopulated_fields = {"slug": ("title",)}
 
@@ -783,7 +849,9 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     "data-cm-assets-url": reverse(
                         "admin:engine_post_autocomplete_assets"
                     ),
-                    "data-cm-upload-url": reverse("admin:engine_post_upload_asset"),
+                    "data-cm-upload-url": reverse("admin:engine_post_upload_asset")
+                    if request.user.has_perm("engine.add_asset")
+                    else "",
                     "data-cm-asset-info-url": reverse("admin:engine_post_asset_info"),
                     "data-cm-assets-panel-url": reverse(
                         "admin:engine_post_assets_panel"
@@ -951,12 +1019,17 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             ),
             path(
                 "autocomplete-citations/",
-                self.admin_site.admin_view(self.autocomplete_citations_view),
+                self.admin_site.admin_view(research.autocomplete),
                 name="engine_post_autocomplete_citations",
             ),
             path(
+                "reference-preview/",
+                self.admin_site.admin_view(research.reference),
+                name="engine_reference_preview",
+            ),
+            path(
                 "create-source/",
-                self.admin_site.admin_view(self.create_source_view),
+                self.admin_site.admin_view(research.create_source),
                 name="engine_post_create_source",
             ),
             path(
@@ -1000,145 +1073,6 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     # ------------------------------------------------------------------
     # CM6 editor support endpoints
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _author_label(authors):
-        """Return 'Smith' or 'Smith & Jones' or 'Smith et al.' from CSL names."""
-        if not authors:
-            return ""
-        families = [a.get("family") or a.get("literal") or "" for a in authors]
-        families = [f for f in families if f]
-        if not families:
-            return ""
-        if len(families) == 1:
-            return families[0]
-        if len(families) == 2:
-            return f"{families[0]} & {families[1]}"
-        return f"{families[0]} et al."
-
-    @staticmethod
-    def _issued_year(issued_date):
-        """Pull the year out of a CSL ``issued_date`` dict, or ''."""
-        if not issued_date:
-            return ""
-        parts = issued_date.get("date-parts") or []
-        if parts and parts[0]:
-            return str(parts[0][0])
-        return ""
-
-    def autocomplete_citations_view(self, request):
-        """Return top Source matches for the citation autocomplete."""
-        from django.db.models import Q
-        from django.http import JsonResponse
-
-        from engine.models import Source
-
-        if not (request.user.is_staff or request.user.is_superuser):
-            return JsonResponse({"results": []}, status=403)
-
-        q = (request.GET.get("q") or "").strip()
-        qs = Source.objects.all()
-        if q:
-            qs = qs.filter(
-                Q(citation_key__istartswith=q)
-                | Q(citation_key__icontains=q)
-                | Q(title__icontains=q)
-            )
-
-        qs = qs.order_by("citation_key")[:20]
-        results = [self._source_payload(s) for s in qs]
-        return JsonResponse({"results": results})
-
-    @classmethod
-    def _source_payload(cls, source):
-        """JSON shape shared by the citation autocomplete and create endpoints."""
-        return {
-            "key": source.citation_key,
-            "title": (source.title or "")[:140],
-            "author": cls._author_label(source.authors or []),
-            "year": cls._issued_year(source.issued_date),
-        }
-
-    def create_source_view(self, request):
-        """
-        Create (or find) a Source from a pasted DOI/URL/ISBN/title, for the
-        citation picker's "create & insert" flow. Metadata is resolved
-        synchronously so the returned citation key reflects author/year.
-        """
-        import json
-
-        from django.http import JsonResponse
-
-        from engine.bibliography.metadata_resolvers import (
-            apply_metadata_to_source,
-            classify_identifier,
-            resolve_doi,
-            resolve_isbn,
-            resolve_url,
-        )
-        from engine.models import Source
-
-        if not (request.user.is_staff or request.user.is_superuser):
-            return JsonResponse({"error": "Forbidden"}, status=403)
-        if request.method != "POST":
-            return JsonResponse({"error": "POST required"}, status=405)
-
-        try:
-            payload = json.loads(request.body or b"{}")
-        except json.JSONDecodeError:
-            return JsonResponse({"error": "Invalid JSON body"}, status=400)
-
-        id_type, value = classify_identifier(payload.get("identifier", ""))
-        if not id_type:
-            return JsonResponse(
-                {"error": "Enter a DOI, URL, ISBN, or title."}, status=400
-            )
-
-        # Reuse an existing source rather than creating a duplicate
-        existing = {
-            "doi": lambda: Source.objects.filter(doi__iexact=value).first(),
-            "url": lambda: Source.objects.filter(url=value).first(),
-            "isbn": lambda: Source.objects.filter(isbn__iexact=value).first(),
-            "title": lambda: Source.objects.filter(title__iexact=value).first(),
-        }[id_type]()
-        if existing:
-            return JsonResponse({**self._source_payload(existing), "existing": True})
-
-        source = Source()
-        if id_type == "title":
-            source.title = value
-        else:
-            resolver = {
-                "doi": resolve_doi,
-                "url": resolve_url,
-                "isbn": resolve_isbn,
-            }[id_type]
-            try:
-                csl_data = resolver(value)
-            except Exception:
-                logger.exception("Metadata resolution failed for %s %s", id_type, value)
-                csl_data = None
-            if not csl_data:
-                label = "URL" if id_type == "url" else id_type.upper()
-                return JsonResponse(
-                    {"error": f"Could not fetch metadata for that {label}."},
-                    status=502,
-                )
-            apply_metadata_to_source(source, csl_data)
-            # Record the identifier itself even if the resolver omitted it
-            if id_type == "doi" and not source.doi:
-                source.doi = value
-            elif id_type == "url" and not source.url:
-                source.url = value
-            elif id_type == "isbn" and not source.isbn:
-                source.isbn = value
-            if not source.title:
-                source.title = value  # last resort so the row is valid
-
-        source.save()
-        return JsonResponse(
-            {**self._source_payload(source), "existing": False}, status=201
-        )
 
     def autocomplete_assets_view(self, request):
         """Return asset matches, content-local aliases first then global keys.
@@ -1389,6 +1323,8 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "height": asset.height,
             "alt_text": alt_text or "",
             "caption": caption or "",
+            "shared_alt_text": asset.alt_text or "",
+            "shared_caption": asset.caption or "",
             "attached": content_row is not None,
             "renditions": {"completed": completed, "total": len(renditions)},
             "focal_point_x": asset.focal_point_x,
@@ -1606,7 +1542,8 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not (request.user.is_staff or request.user.is_superuser):
             return JsonResponse({"diagnostics": []}, status=403)
 
-        content = request.POST.get("content", "")
+        # Browser multipart forms encode newlines as CRLF. The editor uses LF.
+        content = request.POST.get("content", "").replace("\r\n", "\n")
         owner_type = request.POST.get("owner_type") or "post"
         if owner_type not in {"post", "page"}:
             owner_type = "post"
@@ -1641,18 +1578,10 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             post_assets=content_assets,
             current_post_pk=owner.pk if owner else None,
         )
-        return JsonResponse({"diagnostics": to_diagnostics(findings)})
-
-    # Site CSS files loaded inside the preview iframe. Matches the set
-    # included by templates/base.html so rendered posts look close to the
-    # real site within the admin modal.
-    _PREVIEW_CSS_FILES = (
-        "css/dist/base.css",
-        "css/dist/colors.css",
-        "css/dist/link-icons.css",
-        "css/dist/image-focus.css",
-        "css/dist/bibliography.css",
-    )
+        diagnostics = to_diagnostics(findings)
+        for item, finding in zip(diagnostics, findings, strict=True):
+            item["kind"] = finding.kind
+        return JsonResponse({"diagnostics": diagnostics})
 
     def preview_markdown_view(self, request):
         """Render markdown through the full pipeline for admin preview.
@@ -1664,17 +1593,20 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         for iframe ``srcdoc`` and ``lint`` is a list of warning strings.
         """
         from django.http import JsonResponse
-        from django.templatetags.static import static
 
         from engine.markdown.lint import lint_markdown, summarize
         from engine.markdown.renderer import render_markdown
+        from engine.models import Page
+
+        from .preview import preview_document, preview_owner
 
         if request.method != "POST":
             return JsonResponse({"ok": False, "error": "POST required"}, status=405)
         if not (request.user.is_staff or request.user.is_superuser):
             return JsonResponse({"ok": False, "error": "forbidden"}, status=403)
 
-        content = request.POST.get("content", "")
+        # Browser multipart forms encode newlines as CRLF. The editor uses LF.
+        content = request.POST.get("content", "").replace("\r\n", "\n")
         owner_type = request.POST.get("owner_type") or "post"
         if owner_type not in {"post", "page"}:
             owner_type = "post"
@@ -1685,22 +1617,36 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if object_id:
             try:
                 if owner_type == "page":
-                    from engine.models import Page
-
                     owner = Page.objects.prefetch_related(
                         "page_assets__asset", "further_reading__source"
                     ).get(pk=int(object_id))
-                    context["content_object"] = owner
-                    context["first_line_caps"] = owner.first_line_caps
                 else:
                     owner = Post.all_objects.prefetch_related("post_assets__asset").get(
                         pk=int(object_id)
                     )
-                    context["post"] = owner
-                    context["content_object"] = owner
             except ValueError, TypeError, ObjectDoesNotExist:
                 pass
 
+        model_admin = (
+            self.admin_site.get_model_admin(Page) if owner_type == "page" else self
+        )
+        can_read = (
+            model_admin.has_view_or_change_permission(request, owner)
+            if owner
+            else model_admin.has_add_permission(request)
+        )
+        if request.POST.get("editor_preview") == "1" and not can_read:
+            raise PermissionDenied
+        document, metadata = preview_owner(
+            request, model_admin, owner if can_read else None, owner_type, content
+        )
+        context.update(
+            content_object=document,
+            first_line_caps=document.first_line_caps,
+            preview_mathml=True,
+        )
+        if owner_type == "post":
+            context["post"] = document
         relation = None
         if owner is not None:
             relation = getattr(owner, "page_assets", None) or getattr(
@@ -1724,12 +1670,13 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         from django.core.cache import cache as render_cache
 
         digest = hashlib.sha256(
-            f"{owner_type}:{object_id}:{getattr(owner, 'render_generation', 0)}:{content}".encode()
+            f"mathml:{owner_type}:{object_id}:{can_read}:{document.updated_at}:{getattr(owner, 'render_generation', 0)}:{document.first_line_caps}:{document.dropcap_style}:{getattr(document, 'citation_style', '')}:{content}".encode()
         ).hexdigest()
         cache_key = f"admin-preview:{digest}"
-        rendered = render_cache.get(cache_key)
-
-        if rendered is None:
+        cached = render_cache.get(cache_key)
+        if cached is not None:
+            rendered, citations = cached
+        else:
             try:
                 rendered = render_markdown(content, context=context)
             except Exception as exc:
@@ -1737,37 +1684,12 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     {"ok": False, "error": f"Render failed: {exc}", "lint": lint_items},
                     status=500,
                 )
-            render_cache.set(cache_key, rendered, 900)
+            citations = len(context.get("resolved_citations", []))
+            render_cache.set(cache_key, (rendered, citations), 900)
 
-        css_links = "\n".join(
-            f'<link rel="stylesheet" href="{static(path)}">'
-            for path in self._PREVIEW_CSS_FILES
+        iframe_doc = preview_document(
+            document, metadata, rendered, citations, request.POST.get("theme")
         )
-        # Same wrapper class the detail templates emit, so the document-level
-        # dropcap (post/page setting or site default) shows in the preview.
-        wrapper_class = "markdownBody"
-        dropcap_key = getattr(owner, "effective_dropcap_style", "") if owner else ""
-        if dropcap_key:
-            wrapper_class += f" dropcap-{dropcap_key}"
-        iframe_doc = (
-            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            f"{css_links}"
-            "<style>body{margin:0;padding:24px 28px;}"
-            ".admin-preview-banner{font:12px/1.4 system-ui,sans-serif;"
-            "color:#555;background:#f4f4f4;border:1px solid #ddd;"
-            "padding:6px 10px;border-radius:4px;margin-bottom:14px;}"
-            "</style></head>"
-            "<body>"
-            "<div class='admin-preview-banner'>"
-            "Admin preview — site CSS is loaded; MathJax and client-side "
-            "enhancements are not."
-            "</div>"
-            f'<div id="markdownBody" class="{wrapper_class}">'
-            f"{rendered}"
-            "</div></body></html>"
-        )
-
         return JsonResponse({"ok": True, "html": iframe_doc, "lint": lint_items})
 
     def revision_diff_view(self, request, post_id, revision_id):
@@ -1776,13 +1698,19 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             raise PermissionDenied
         revision = get_object_or_404(PostRevision, pk=revision_id, post=post)
 
-        # Find the previous revision for diffing
+        compare = request.GET.get("compare")
+        if compare and (
+            not compare.isascii() or not compare.isdigit() or len(compare) > 18
+        ):
+            raise Http404
         prev_revision = (
             PostRevision.objects.filter(post=post, version__lt=revision.version)
             .order_by("-version")
             .first()
         )
 
+        if compare:
+            prev_revision = get_object_or_404(PostRevision, post=post, pk=int(compare))
         left_label = f"v{prev_revision.version}" if prev_revision else "(empty)"
         right_label = f"v{revision.version}"
         left_lines = (
@@ -1800,7 +1728,11 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         )
 
         # All revisions for this post for the sidebar
-        all_revisions = PostRevision.objects.filter(post=post).order_by("-version")
+        all_revisions = (
+            PostRevision.objects.filter(post=post)
+            .defer("content_markdown")
+            .order_by("-version")
+        )
 
         restore_url = reverse(
             "admin:engine_post_revision_restore",
@@ -1816,22 +1748,67 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "diff_html": mark_safe(diff_html),
             "all_revisions": all_revisions,
             "restore_url": restore_url,
+            "restore_version": live_version(post),
+            "can_restore": self.has_change_permission(request, post),
             "opts": self.model._meta,
         }
         return TemplateResponse(
             request, "admin/engine/post/revision_diff.html", context
         )
 
+    @transaction.atomic
     def revision_restore_view(self, request, post_id, revision_id):
         if request.method != "POST":
             raise Http404
         post = get_object_or_404(Post.all_objects, pk=post_id)
-        # Restoring a revision overwrites the post body — require change rights
+        # Restoring a revision replaces the Markdown — require change rights
         # on this object (admin_view only guarantees is_staff).
         if not self.has_change_permission(request, post):
             raise PermissionDenied
         revision = get_object_or_404(PostRevision, pk=revision_id, post=post)
 
+        post = Post.all_objects.select_for_update().get(pk=post.pk)
+        if request.POST.get("_restore_version", live_version(post)) != live_version(
+            post
+        ):
+            messages.warning(
+                request, "The saved post changed. Review it before restoring."
+            )
+            return HttpResponseRedirect(
+                reverse("admin:engine_post_change", args=[post.pk])
+            )
+        note = f"Restored Markdown from v{revision.version}."
+        if PostWorkingCopy.objects.filter(post=post).exists():
+            messages.warning(
+                request,
+                "Apply or discard your existing working copy before restoring another version.",
+            )
+            return HttpResponseRedirect(
+                reverse("admin:engine_post_change", args=[post.pk])
+            )
+        if post.status == Post.Status.PUBLISHED:
+            PostWorkingCopy.objects.create(
+                post=post,
+                editor=request.user,
+                base=live_version(post),
+                fields={
+                    "content_markdown": [revision.content_markdown],
+                    "_editorial_note": [note],
+                },
+            )
+            self.log_change(
+                request,
+                post,
+                f"Loaded revision {revision.version} into a working copy.",
+            )
+            messages.success(
+                request,
+                "Revision loaded into a working copy. Review it before applying.",
+            )
+            return HttpResponseRedirect(
+                reverse("admin:engine_post_change", args=[post.pk])
+            )
+        post._editorial_note = note
         post.content_markdown = revision.content_markdown
         post.last_edited_by = request.user
         post.save()
@@ -1998,109 +1975,48 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     @admin.display(description="Post", ordering="title")
     def post_title_with_status(self, obj):
         """Display post title with visual indicators."""
-        # Status emoji
-        status_icons = {
-            "draft": "📝",
-            "scheduled": "⏰",
-            "published": "✅",
-            "archived": "📦",
-        }
-        icon = status_icons.get(obj.status, "📄")
-
-        # Title with bold if featured
-        title_style = "font-weight: 600;" if obj.is_featured else ""
-
         return format_html(
-            '<div style="display: flex; align-items: center; gap: 8px;">'
-            '<span style="font-size: 18px;">{}</span>'
-            '<span style="{}">{}</span>'
-            "</div>",
-            icon,
-            title_style,
+            "<strong>{}</strong>{}",
             obj.title,
+            " · Trashed"
+            if obj.is_deleted
+            else " · Working copy"
+            if getattr(obj, "has_copy", False)
+            else "",
+        )
+
+    def get_queryset(self, request):
+        from django.db.models import Exists, OuterRef
+
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                has_copy=Exists(PostWorkingCopy.objects.filter(post_id=OuterRef("pk")))
+            )
         )
 
     @admin.display(description="Status", ordering="status")
     def status_badge(self, obj):
-        """Display status with color."""
-        colors = {
-            "draft": "#fff3cd",
-            "scheduled": "#cfe2ff",
-            "published": "#d4edda",
-            "archived": "#e2e3e5",
-        }
-        text_colors = {
-            "draft": "#856404",
-            "scheduled": "#084298",
-            "published": "#155724",
-            "archived": "#383d41",
-        }
-        return format_html(
-            '<span style="background: {}; color: {}; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 500;">{}</span>',
-            colors.get(obj.status, "#e2e3e5"),
-            text_colors.get(obj.status, "#383d41"),
-            obj.get_status_display(),
-        )
+        return format_html('<span class="mk-pill">{}</span>', obj.get_status_display())
 
     @admin.display(description="Completion", ordering="completion_status")
     def completion_status_badge(self, obj):
-        """Display completion status with color."""
-        colors = {
-            "finished": "#d4edda",
-            "abandoned": "#f8d7da",
-            "notes": "#d1ecf1",
-            "draft": "#fff3cd",
-            "in_progress": "#cfe2ff",
-        }
-        text_colors = {
-            "finished": "#155724",
-            "abandoned": "#721c24",
-            "notes": "#0c5460",
-            "draft": "#856404",
-            "in_progress": "#084298",
-        }
-        return format_html(
-            '<span style="background: {}; color: {}; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 500;">{}</span>',
-            colors.get(obj.completion_status, "#e2e3e5"),
-            text_colors.get(obj.completion_status, "#383d41"),
-            obj.get_completion_status_display(),
-        )
+        return obj.get_completion_status_display()
 
     @admin.display(description="Visibility", ordering="visibility")
     def visibility_badge(self, obj):
-        """Display visibility with color."""
-        colors = {
-            "public": "#d4edda",
-            "unlisted": "#fff3cd",
-            "private": "#f8d7da",
-        }
-        text_colors = {
-            "public": "#155724",
-            "unlisted": "#856404",
-            "private": "#721c24",
-        }
-        icons = {
-            "public": "🌐",
-            "unlisted": "🔗",
-            "private": "🔒",
-        }
-        return format_html(
-            '<span style="background: {}; color: {}; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: 500;">{} {}</span>',
-            colors.get(obj.visibility, "#e2e3e5"),
-            text_colors.get(obj.visibility, "#383d41"),
-            icons.get(obj.visibility, ""),
-            obj.get_visibility_display(),
-        )
+        return obj.get_visibility_display()
 
     @admin.display(description="Features")
     def featured_pinned_indicators(self, obj):
         """Show featured/pinned indicators."""
         badges = []
         if obj.is_featured:
-            badges.append('<span class="mk-pill mk-pill-featured">⭐ FEATURED</span>')
+            badges.append('<span class="mk-pill mk-pill-featured">Featured</span>')
         if obj.is_pinned:
             badges.append(
-                f'<span class="mk-pill mk-pill-pin">📌 PIN {obj.pin_order}</span>'
+                f'<span class="mk-pill mk-pill-pin">Pin {obj.pin_order}</span>'
             )
         if not badges:
             return mark_safe('<span class="mk-muted">—</span>')
@@ -2111,8 +2027,8 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         """Display compact statistics."""
         return format_html(
             '<div class="mk-stats-compact">'
-            "<div>👁️ {} | 💬 {} | ❤️ {}</div>"
-            "<div>📖 {}min | {} words</div>"
+            "<div>{} views · {} comments · {} likes</div>"
+            "<div>{} min | {} words</div>"
             "</div>",
             obj.view_count,
             obj.comment_count,
@@ -2163,63 +2079,34 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             "🔍 Preview rendered markdown</button>"
             "<span class='markdown-preview-hint'>"
             "Opens in a modal with the live site's CSS loaded — no save required. "
-            "MathJax isn't evaluated in the preview."
+            "Math uses native MathML. Links within the document are active."
             "</span></div>"
-            '<div id="markdown-preview-modal" class="markdown-preview-modal">'
+            '<dialog id="markdown-preview-modal" class="markdown-preview-modal" aria-label="Markdown preview">'
             '<div class="mk-panel">'
             '<div class="mk-header">'
-            "<strong>Markdown preview</strong>"
+            "<strong>Reading preview</strong>"
             "<button type='button' id='markdown-preview-close' class='mk-close' aria-label='Close'>✕</button>"
             "</div>"
             '<div id="markdown-preview-lint" class="mk-lint"></div>'
             '<iframe id="markdown-preview-iframe" class="mk-iframe" '
-            'sandbox="allow-same-origin"></iframe>'
-            "</div></div>",
+            'title="Article preview" sandbox="allow-same-origin"></iframe>'
+            "</div></dialog>",
             preview_url,
             post_id,
         )
 
     @admin.display(description="Insert citation")
     def cite_picker_controls(self, obj=None):
-        """Render the citation picker button + modal (Phase 4.1).
-
-        The CM6 bootstrap exposes its view via ``window.__atpPostEditorView``.
-        Clicking a row inserts ``[@key]`` at the editor's current cursor.
-        """
-        citations_url = reverse("admin:engine_post_autocomplete_citations")
-        create_url = reverse("admin:engine_post_create_source")
+        """Shared by posts and pages, including the classic editor."""
         return format_html(
-            '<div class="mk-cite-controls" data-cite-url="{}" data-cite-create-url="{}">'
-            "<button type='button' class='mk-cite-picker-btn'>"
-            "📚 Browse &amp; insert citation</button>"
-            "<span class='mk-cite-picker-hint'>"
-            "Keyboard: <code>↑</code>/<code>↓</code> to navigate, "
-            "<code>Enter</code> to insert, <code>Esc</code> to close."
-            "</span></div>"
-            '<div id="mk-cite-modal" class="mk-cite-modal">'
-            '<div class="mk-panel">'
-            '<div class="mk-header">'
-            "<strong>Insert citation</strong>"
-            "<button type='button' id='mk-cite-close' class='mk-close' aria-label='Close'>✕</button>"
-            "</div>"
-            '<div class="mk-search-row">'
-            '<input id="mk-cite-search" type="search" '
-            'placeholder="Search by key, title, or author…" autocomplete="off">'
-            "</div>"
-            '<div id="mk-cite-results" class="mk-results"></div>'
-            '<div class="mk-cite-create-row">'
-            '<input id="mk-cite-create-input" type="text" '
-            'placeholder="New source: paste a DOI, URL, ISBN, or title…" '
-            'autocomplete="off">'
-            "<button type='button' id='mk-cite-create-btn'>➕ Create &amp; insert</button>"
-            "</div>"
-            '<div id="mk-cite-create-status" class="mk-cite-create-status"></div>'
-            '<div class="mk-cite-footer">'
-            "Inserts <code>[@key]</code> at the current cursor position in the markdown editor. "
-            "Creating a source fetches metadata from CrossRef / Open Library / the page itself."
-            "</div></div></div>",
-            citations_url,
-            create_url,
+            '<div class="mk-cite-controls" data-cite-url="{}" data-cite-create-url="{}" '
+            'data-reference-url="{}" data-add-url="{}">'
+            '<button type="button" class="mk-cite-picker-btn">Browse &amp; insert citation</button></div>'
+            '<dialog id="mk-cite-modal" class="mk-cite-modal" aria-label="Cite a source"></dialog>',
+            reverse("admin:engine_post_autocomplete_citations"),
+            reverse("admin:engine_post_create_source"),
+            reverse("admin:engine_reference_preview"),
+            reverse("admin:engine_source_add"),
         )
 
     @admin.display(description="Asset Markdown References")
@@ -2228,7 +2115,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not obj or not obj.pk:
             return mark_safe(
                 '<div class="mk-asset-info">'
-                'ℹ️ Asset references will appear here after you save the post and attach assets in the "Post Assets" section below. '
+                'Asset references will appear here after you save the post and attach assets in the "Post Assets" section below. '
                 "Use <code>@asset:key</code> for global references or <code>@alias</code> for post-local aliases inside your markdown."
                 "</div>"
             )
@@ -2239,7 +2126,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if not post_assets.exists():
             no_assets_html = (
                 '<div class="mk-asset-none">'
-                '⚠️ No assets attached to this post yet. Add assets in the "Post Assets" section below, then save to see their markdown references here.'
+                'No assets attached to this post yet. Add assets in the "Post Assets" section below, then save to see their markdown references here.'
                 "</div>"
             )
             return mark_safe(orphan_html + no_assets_html)
@@ -2248,7 +2135,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         parts.append('<div class="mk-asset-list">')
         parts.append(
             format_html(
-                '<div class="mk-asset-header">📎 Assets in this Post ({}) — Click to copy:</div>',
+                '<div class="mk-asset-header">Attached media ({})</div>',
                 post_assets.count(),
             )
         )
@@ -2303,7 +2190,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
         parts.append("</div></div>")
         parts.append(
-            '<div class="mk-asset-tip">💡 <strong>Tip:</strong> Click any asset card above to copy its markdown reference.</div>'
+            '<div class="mk-asset-tip">Select any item to copy its Markdown reference.</div>'
         )
         # Click-to-copy on the cards (data-ref) is handled by delegation in
         # static/js/admin-post-aux.js — no inline <script> (nonce CSP).
@@ -2360,6 +2247,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         # Auto-stamp audit provenance so authors can't forget.
         obj.last_edited_by = request.user
+        obj._editorial_note = request.POST.get("_editorial_note", "").strip()[:500]
         if obj.status == Post.Status.PUBLISHED and not obj.published_by:
             obj.published_by = request.user
 
@@ -2390,7 +2278,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
         request_render(form.instance.pk, clear=True)
 
-    @admin.action(description="Publish selected posts")
+    @admin.action(permissions=["change"], description="Publish selected posts")
     def publish_selected(self, request, queryset):
         """Publish selected posts (go-live time + publisher via Post.publish)."""
         count = 0
@@ -2409,25 +2297,27 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             count += 1
         self.message_user(request, f"Published {count} post(s).")
 
-    @admin.action(description="Unpublish selected posts")
+    @admin.action(permissions=["change"], description="Unpublish selected posts")
     def unpublish_selected(self, request, queryset):
         """Unpublish selected posts."""
         count = queryset.update(status="draft")
         self.message_user(request, f"Unpublished {count} post(s).")
 
-    @admin.action(description="Feature selected posts")
+    @admin.action(permissions=["change"], description="Feature selected posts")
     def feature_selected(self, request, queryset):
         """Mark selected posts as featured."""
-        count = queryset.update(is_featured=True)
+        count = queryset.update(is_featured=True, updated_at=timezone.now())
         self.message_user(request, f"Featured {count} post(s).")
 
-    @admin.action(description="Unfeature selected posts")
+    @admin.action(permissions=["change"], description="Unfeature selected posts")
     def unfeature_selected(self, request, queryset):
         """Remove featured status from selected posts."""
-        count = queryset.update(is_featured=False)
+        count = queryset.update(is_featured=False, updated_at=timezone.now())
         self.message_user(request, f"Unfeatured {count} post(s).")
 
-    @admin.action(description="Rebuild backlinks for selected posts")
+    @admin.action(
+        permissions=["change"], description="Rebuild backlinks for selected posts"
+    )
     def rebuild_backlinks_for_selected(self, request, queryset):
         """Rebuild internal links for selected posts by parsing their content."""
         from engine.links.extractor import update_post_links
@@ -2472,7 +2362,9 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 level=messages.WARNING,
             )
 
-    @admin.action(description="Regenerate HTML cache & table of contents")
+    @admin.action(
+        permissions=["change"], description="Regenerate HTML cache & table of contents"
+    )
     def regenerate_html_cache(self, request, queryset):
         """Use the same concurrency and retry rules as individual saves."""
         from engine.render_queue import request_render
@@ -2483,7 +2375,9 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             count += 1
         self.message_user(request, f"Queued {count} post(s) for regeneration.")
 
-    @admin.action(description="Attach @asset: references found in content")
+    @admin.action(
+        permissions=["change"], description="Attach @asset: references found in content"
+    )
     def attach_referenced_assets(self, request, queryset):
         """Scan each selected post's content for @asset:key / @alias refs
         and create PostAsset rows for any that resolve to real Assets but
@@ -2575,7 +2469,7 @@ class PostAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 level=messages.INFO,
             )
 
-    @admin.action(description="Export selected posts as CSV")
+    @admin.action(permissions=["view"], description="Export selected posts as CSV")
     def export_posts_csv(self, request, queryset):
         """Export posts as CSV."""
         response = HttpResponse(content_type="text/csv")
@@ -2721,7 +2615,14 @@ class InternalLinkAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
 # --------------------------
 @admin.register(PostRevision)
 class PostRevisionAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
-    list_display = ("post", "version", "created_by", "created_at", "size_display")
+    list_display = (
+        "post",
+        "version",
+        "created_by",
+        "created_at",
+        "editorial_note",
+        "size_display",
+    )
     list_filter = ("created_at",)
     list_select_related = ("post", "created_by")
     search_fields = ("post__title",)

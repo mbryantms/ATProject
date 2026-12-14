@@ -1,0 +1,342 @@
+/* global URL, process, document, window, getComputedStyle, console */
+// Read-only navigation plus unsaved editor actions on an isolated fixture.
+// Supply ADMIN_TEST_URL (a local post change URL) and ADMIN_TEST_SESSION.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const url = new URL(process.env.ADMIN_TEST_URL);
+assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+assert.ok(process.env.ADMIN_TEST_SESSION);
+async function check(browser) {
+  const p = await browser.newPage();
+  await p
+    .context()
+    .addCookies([
+      { name: 'sessionid', value: process.env.ADMIN_TEST_SESSION, url: url.origin },
+    ]);
+  const errors = [];
+  p.on('pageerror', (e) => {
+    errors.push(e.message);
+    console.error(e.stack, p.url());
+  });
+  p.on('response', (r) => {
+    if (r.status() >= 400) console.error(r.status(), new URL(r.url()).pathname);
+  });
+  p.on('requestfailed', (r) => {
+    if (r.resourceType() === 'script' || r.resourceType() === 'stylesheet')
+      console.error(r.failure(), r.url());
+  });
+  p.setDefaultTimeout(18000);
+  await p.route('**/*', (route) =>
+    new URL(route.request().url()).origin === url.origin
+      ? route.continue()
+      : route.abort(),
+  );
+  // This test uses a disposable form. Never create recovery data for it.
+  await p.route('**/recovery/', (route) =>
+    route.fulfill({ json: { version: 'test' } }),
+  );
+  for (const width of [1440, 1024, 844, 768, 390, 320]) {
+    await p.setViewportSize({ width, height: width === 844 ? 390 : 900 });
+    await p.emulateMedia({
+      colorScheme: [390, 1024].includes(width) ? 'dark' : 'light',
+      reducedMotion: width === 768 ? 'reduce' : 'no-preference',
+    });
+    const classic = new URL(url);
+    classic.searchParams.set('studio', '0');
+    await p.goto(classic.href);
+    assert.equal(new URL(p.url()).pathname, classic.pathname);
+    await p.waitForSelector('.desk-bar .atp-drawer-toggle');
+    assert.equal(await p.locator('.desk-state').textContent(), '');
+    assert.ok(await p.evaluate(() => document.body.scrollWidth <= window.innerWidth));
+    await p.locator('[data-md-helper-open]').click();
+    const help = p.locator('.mdh-overlay');
+    const items = await p.evaluate(
+      () =>
+        JSON.parse(
+          document.querySelector('[data-cm-cheatsheet]').dataset.cmCheatsheet,
+        ).flatMap((s) => s.items).length,
+    );
+    assert.equal(await help.locator('.mdh-item').count(), items);
+    if (width > 767) await help.getByRole('button', { name: /^Tables/ }).click();
+    else await help.locator('select').selectOption('Tables');
+    assert.equal(await help.locator('.mdh-section').textContent(), 'Tables');
+    await help.locator('.mdh-search').fill('nonsensequery');
+    await help.locator('.mdh-empty').waitFor();
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(
+      () => document.readyState === 'complete' && window.__atpMarkdownEditorView,
+    );
+    await p.locator('.mk-cite-picker-btn').click();
+    await p.locator('.mk-cite-row').first().waitFor();
+    await p.locator('#mk-locator').fill('p. 4');
+    const syntax = await p.locator('#mk-syntax').textContent();
+    await p.keyboard.press('Enter');
+    assert.ok(syntax.endsWith(', p. 4]'));
+    assert.ok((await p.locator('[data-cm-cheatsheet]').inputValue()).includes(syntax));
+    assert.equal(await p.locator('.desk-state').textContent(), 'Unsaved changes');
+    await p.locator('.atp-drawer-toggle').click();
+    await p.locator('.atp-drawer-tab.active').waitFor();
+    assert.ok(
+      await p.locator('.atp-drawer-tab.active').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return style.color !== style.backgroundColor;
+      }),
+    );
+    await p.keyboard.press('Escape');
+    await p.locator('.desk-jump').selectOption({ label: 'Article details' });
+    assert.ok(await p.locator('#id_slug').isVisible());
+    await p.locator('.desk-actions .markdown-preview-btn').click();
+    await p.locator('#markdown-preview-modal[open]').waitFor();
+    await p
+      .frameLocator('#markdown-preview-iframe')
+      .locator('article #page-metadata')
+      .waitFor();
+    await p.locator('#markdown-preview-close').click();
+    const key = '@missingcheck882177';
+    await p.evaluate((key) => {
+      const view = window.__atpMarkdownEditorView;
+      view.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: 'A 🌊\n\nSecond line [' + key + '].',
+        },
+      });
+      document.querySelector('.desk-checklist').open = true;
+    }, key);
+    await p.locator('.desk-checklist button').filter({ hasText: key }).first().click();
+    assert.equal(
+      await p.evaluate(() => {
+        const view = window.__atpMarkdownEditorView;
+        const { from, to } = view.state.selection.main;
+        return view.state.sliceDoc(from, to);
+      }),
+      key,
+    );
+  }
+  const studio = new URL(url);
+  studio.searchParams.set('studio', '1');
+  for (const width of [1440, 1024, 844, 768, 390, 320]) {
+    await p.setViewportSize({ width, height: width === 844 ? 390 : 900 });
+    await p.emulateMedia({
+      colorScheme: [390, 1024].includes(width) ? 'dark' : 'light',
+      reducedMotion: width === 768 ? 'reduce' : 'no-preference',
+    });
+    await p.goto(studio.href);
+    await p.waitForSelector('.st-tools');
+    if (width === 768)
+      await p.evaluate(() => (document.documentElement.style.fontSize = '125%'));
+    await p.evaluate(
+      (mode) => {
+        document.documentElement.dataset.theme = mode;
+      },
+      width === 390 ? 'dark' : width === 320 ? 'light' : 'auto',
+    );
+    const tab = (name) => p.getByRole('tab', { name, exact: true }).click();
+    await p.waitForFunction(
+      () => document.readyState === 'complete' && window.__atpMarkdownEditorView,
+    );
+    await p.locator('.mk-cite-picker-btn').evaluate((el) => el.click());
+    await p.waitForSelector('.mk-cite-row');
+    await p.waitForSelector('.rs-preview .rs-bar strong:has-text("·")');
+    await p.selectOption('[aria-label="Locator type"]', { label: 'Chapter' });
+    await p.fill('#mk-locator', '3');
+    assert.match(await p.innerText('#mk-syntax'), /, ch\. 3\]$/);
+    await p.fill('#mk-locator', '3; @other');
+    assert.ok(
+      await p
+        .getByRole('button', { name: 'Insert citation', exact: true })
+        .isDisabled(),
+    );
+    await p.fill('#mk-locator', '3');
+    await p.fill('#mk-cite-search', 'New book for unsaved preview only');
+    await p.getByText('Review new source', { exact: true }).click();
+    await p.waitForSelector('.rs-preview:has-text("Manual entry")');
+    assert.ok(
+      await p
+        .locator('#mk-cite-modal')
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
+    await p.keyboard.press('Escape');
+    await p.fill('#id_title', 'Title kept across tabs');
+    await tab('Details');
+    await p.fill('#id_description', 'A short summary');
+    for (const name of ['Research', 'Presentation', 'History', 'Write']) {
+      await tab(name);
+      assert.ok(
+        await p.evaluate(() => document.body.scrollWidth <= window.innerWidth),
+        name,
+      );
+    }
+    assert.equal(await p.inputValue('#id_title'), 'Title kept across tabs');
+    await p.click('[data-md-helper-open]');
+    await p.waitForSelector('.mdh-overlay[open]');
+    await p.keyboard.press('Escape');
+    assert.ok(
+      await p
+        .locator('[data-md-helper-open]')
+        .evaluate((el) => el === document.activeElement),
+      'Markdown help should restore focus',
+    );
+    if (width === 1440) {
+      await p.locator('[data-studio-media]').first().click();
+      let calls = 0;
+      await p.route('**/upload-asset/', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        calls++;
+        await new Promise((r) => setTimeout(r, 600));
+        await route.fulfill({
+          status: calls === 1 ? 400 : 200,
+          json: calls === 1 ? { error: 'Simulated failure' } : { ok: true },
+        });
+      });
+      const drawer = p.locator('.atp-asset-drawer');
+      await drawer.locator('input[type=file]').setInputFiles({
+        name: 'example.jpg',
+        mimeType: 'image/jpeg',
+        buffer: Buffer.from('dummy upload'),
+      });
+      await p.waitForSelector('.op-upload progress');
+      await drawer.getByRole('button', { name: 'Retry failed uploads' }).click();
+      await drawer
+        .getByText(/1 of 1 uploaded/)
+        .first()
+        .waitFor();
+      assert.equal(calls, 2);
+      await p.keyboard.press('Escape');
+      await p.unroute('**/upload-asset/');
+    }
+    await tab('Details');
+    assert.equal(await p.inputValue('#id_description'), 'A short summary');
+    assert.ok(await p.evaluate(() => document.body.scrollWidth <= window.innerWidth));
+  }
+  const manage = new URL('../../../../', url);
+  const open = async (path) => {
+    await p.goto(new URL(path, manage).href);
+    await p.waitForSelector('#studio-navigation button');
+  };
+  await open('');
+  await p.getByRole('tab', { name: 'All tools' }).click();
+  await p.keyboard.press('Control+k');
+  await p.locator('[cmdk-input]').fill('Posts');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('.su-filters');
+  await p.setViewportSize({ width: 1280, height: 900 });
+  const listChoice = p.locator('.actions .su-choice [role=combobox]').first();
+  await listChoice.waitFor();
+  assert.ok(
+    await listChoice.evaluate(
+      (el) =>
+        el.getBoundingClientRect().right -
+          el.querySelector('svg').getBoundingClientRect().right >=
+        9,
+    ),
+  );
+  await p.locator('.su-filter').filter({ hasText: 'Status' }).first().click();
+  await p.locator('[cmdk-item]').filter({ hasText: 'Published' }).first().click();
+  await p.waitForURL(/status__exact=published/);
+  await open('engine/source/');
+  await p.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error('blocked')) },
+    }),
+  );
+  const copy = p.locator('button.mk-copy-btn[data-clipboard-text]').first();
+  const reference = await copy.getAttribute('data-clipboard-text');
+  const fallback = p.waitForEvent('dialog').then(async (d) => {
+    const text = d.defaultValue();
+    await d.dismiss();
+    return text;
+  });
+  await copy.click();
+  assert.equal(await fallback, reference);
+  assert.ok(!(await copy.evaluate((el) => el.classList.contains('mk-copied'))));
+  for (const path of [
+    'engine/asset/add/',
+    'engine/source/add/',
+    'engine/tag/add/',
+    'engine/page/add/',
+  ]) {
+    await open(path);
+    if (path === 'engine/source/add/') {
+      await p.route('**/create-source/', (r) =>
+        r.fulfill({
+          json: {
+            fields: {
+              title: 'Suggested',
+              authors: [{ family: 'Rivera' }],
+              issued_date: { 'date-parts': [[1999]] },
+              source_type: 'book',
+            },
+            time: '2026-01-01',
+            resolver: 'Crossref',
+          },
+        }),
+      );
+      await p.fill('#id_title', 'Reviewed title');
+      await p.fill('#id_doi', '10.1234/demo');
+      await p.getByText('Look up DOI', { exact: true }).click();
+      await p.getByText('Apply selected fields', { exact: true }).click();
+      assert.equal(await p.inputValue('#id_title'), 'Reviewed title');
+      assert.deepEqual(JSON.parse(await p.inputValue('#id_authors')), [
+        { family: 'Rivera' },
+      ]);
+      assert.deepEqual(JSON.parse(await p.inputValue('#id_issued_date')), {
+        'date-parts': [[1999]],
+      });
+      const authors = p.locator('.field-authors');
+      await authors.getByText('Remove', { exact: true }).click();
+      await authors.getByText('Undo removal', { exact: true }).click();
+      assert.equal(await authors.locator('[data-key=family]').inputValue(), 'Rivera');
+      await p.unroute('**/create-source/');
+      await p.getByRole('tab', { name: 'Files', exact: true }).click();
+      await p.locator('#files-group .add-row a').click();
+      assert.equal(await p.locator('#id_files-0-is_public').isChecked(), false);
+    }
+    const tabs = p.getByRole('tab');
+    assert.ok((await tabs.count()) >= 3, path);
+    for (const tab of await tabs.all()) {
+      await tab.click();
+      assert.ok(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+        path,
+      );
+    }
+  }
+  await p.getByRole('tab', { name: 'Write' }).click();
+  await p.fill('#id_title', 'Preview title');
+  await p.evaluate(() => {
+    const view = window.__atpMarkdownEditorView;
+    view.dispatch({
+      changes: {
+        from: 0,
+        to: view.state.doc.length,
+        insert: 'Preview **unsaved** text.',
+      },
+    });
+  });
+  await p.click('[aria-label="Preview"]');
+  const frame = p.frameLocator('#markdown-preview-iframe');
+  await frame.locator('#markdownBody strong').first().waitFor();
+  assert.equal(
+    await frame.locator('#markdownBody strong').first().textContent(),
+    'unsaved',
+  );
+  await p.click('#markdown-preview-close');
+  assert.deepEqual(errors, []);
+}
+(async () => {
+  const b = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  try {
+    await check(b);
+    console.log('Admin editor browser checks passed');
+  } finally {
+    await b.close();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

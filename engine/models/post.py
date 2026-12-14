@@ -486,6 +486,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
                 defaults={
                     "content_markdown": self.content_markdown,
                     "created_by": self.last_edited_by,
+                    "editorial_note": getattr(self, "_editorial_note", ""),
                 },
             )
 
@@ -818,6 +819,20 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         return len(re.findall(r"\w+", text))
 
 
+class PostWorkingCopy(models.Model):
+    """One shared unpublished edit, separate from rendered and indexed posts."""
+
+    post = models.OneToOneField(
+        Post, primary_key=True, on_delete=models.CASCADE, related_name="working_copy"
+    )
+    editor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    base = models.CharField(max_length=128)
+    fields = models.JSONField(default=dict)
+
+
 class ArticleSearchDocument(models.Model):
     """Readable passages of the last completed render, outside the hot post row."""
 
@@ -881,6 +896,7 @@ class PostRevision(models.Model):
         related_name="revisions",
     )
     version = models.PositiveIntegerField()
+    editorial_note = models.TextField(blank=True, default="")
     content_markdown = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(

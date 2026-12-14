@@ -13,7 +13,7 @@
 {% endblock %}
 
 {% block content %}
-<h1>{{ title }}</h1>
+
 <p class="help">
   Fields left blank are ignored. Choose a tag mode to add, replace, or remove tags;
   leave it on <em>Leave tags unchanged</em> to skip tag updates entirely.
@@ -73,7 +73,7 @@
   </table>
 </fieldset>
 
-<style nonce="{{ csp_nonce }}">
+<style {% csp_nonce_attr %}>
   .mk-bulk-preview { width: 100%; border-collapse: collapse; }
   .mk-bulk-preview th,
   .mk-bulk-preview td {

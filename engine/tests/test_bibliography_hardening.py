@@ -386,7 +386,10 @@ class ZoteroSyncTests(TestCase):
 
     def test_existing_source_updated_but_citation_key_preserved(self):
         Source.objects.create(
-            citation_key="handpicked99", title="Old Title", zotero_key="Z1"
+            citation_key="handpicked99",
+            title="Old Title",
+            zotero_key="Z1",
+            zotero_raw=_csl("Z1", "Old Title"),
         )
         _, stats = self._sync([{"items": [_csl("Z1", "New Title")]}])
         self.assertEqual(stats["updated"], 1)

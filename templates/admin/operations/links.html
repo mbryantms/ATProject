@@ -1,0 +1,7 @@
+{% extends "admin/base_site.html" %}
+{% block content %}<div class="ops"><section>
+<h2>Writing with missing targets · {{ rows.paginator.count }}</h2>
+<p>Checks direct Markdown links to /posts/ in articles, abstracts and pages. Existing drafts and redirected slugs count as known targets. Check reader visibility separately.</p>
+{% for title,url,missing in rows %}<a href="{{ url }}" class="op-line">{{ title }}<span>{% for slug in missing %}/posts/{{ slug }}/ {% endfor %}</span></a>
+{% empty %}<p>No missing article targets found.</p>{% endfor %}
+</section>{% include "admin/operations/pager.html" %}</div>{% endblock %}

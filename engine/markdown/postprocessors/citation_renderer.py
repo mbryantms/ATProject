@@ -83,8 +83,27 @@ def citation_renderer(html: str, context: dict) -> str:
         return html
 
     # 2. Batch-resolve all keys against the database
-    from engine.models import Source
+    from engine.models import CitationAlias, Source
 
+    aliases = dict(
+        CitationAlias.objects.filter(key__in=all_keys).values_list(
+            "key", "source__citation_key"
+        )
+    )
+    if aliases:
+        all_keys = list(dict.fromkeys(aliases.get(key, key) for key in all_keys))
+        for cluster in citation_clusters:
+            cluster["keys"] = list(
+                dict.fromkeys(aliases.get(key, key) for key in cluster["keys"])
+            )
+            for item in cluster["items"]:
+                item["key"] = aliases.get(item["key"], item["key"])
+            # A cluster may mention both keys after a merge. Preserve distinct locators.
+            cluster["items"] = [
+                item
+                for i, item in enumerate(cluster["items"])
+                if item not in cluster["items"][:i]
+            ]
     sources = {
         s.citation_key: s for s in Source.objects.filter(citation_key__in=all_keys)
     }

@@ -5,12 +5,12 @@
 
 {% block extrahead %}
 {{ block.super }}
-<style>
+<style {% csp_nonce_attr %}>
     .upload-container {
         max-width: 800px;
         margin: 20px auto;
-        padding: 30px;
-        background: #fff;
+        padding: clamp(10px,3vw,24px);
+        background: var(--body-bg);
         border-radius: 8px;
         box-shadow: 0 1px 3px rgba(0,0,0,0.1);
     }
@@ -22,55 +22,66 @@
     .upload-header h1 {
         margin: 0 0 10px 0;
         font-size: 24px;
-        color: #333;
+        color: var(--body-fg);
     }
 
     .upload-header p {
-        color: #666;
+        color: var(--body-quiet-color);
         margin: 0;
     }
 
     .drop-zone {
-        border: 2px dashed #ccc;
+        width: 100%;
+        display: grid;
+        place-items: center;
+        color: var(--body-fg);
+        overflow-wrap: anywhere;
+        border: 2px dashed var(--border-color);
         border-radius: 8px;
-        padding: 60px 20px;
+        padding: 24px 16px;
         text-align: center;
         cursor: pointer;
         transition: all 0.2s ease;
-        background: #fafafa;
+        background: var(--darkened-bg);
         margin-bottom: 20px;
     }
 
     .drop-zone:hover, .drop-zone.dragover {
-        border-color: #417690;
-        background: #f0f7fb;
+        border-color: var(--body-fg);
+        background: var(--selected-bg);
     }
 
     .drop-zone.has-file {
-        border-color: #28a745;
-        background: #f8fff9;
+        border-color: var(--body-fg);
+        background: var(--selected-row);
+    }
+
+    .drop-zone-icon svg {
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.65;
     }
 
     .drop-zone-icon {
-        font-size: 48px;
+        font-size: 22px;
         margin-bottom: 15px;
     }
 
     .drop-zone-text {
-        font-size: 16px;
-        color: #666;
+        font-size: 14px;
+        color: var(--body-quiet-color);
     }
 
     .drop-zone-hint {
         font-size: 13px;
-        color: #999;
+        color: var(--body-quiet-color);
         margin-top: 10px;
     }
 
     .file-info {
         display: none;
         padding: 15px;
-        background: #f8f9fa;
+        background: var(--darkened-bg);
         border-radius: 6px;
         margin-bottom: 20px;
     }
@@ -86,12 +97,12 @@
     }
 
     .file-info-label {
-        color: #666;
+        color: var(--body-quiet-color);
         font-weight: 500;
     }
 
     .file-info-value {
-        color: #333;
+        color: var(--body-fg);
     }
 
     .form-group {
@@ -102,7 +113,7 @@
         display: block;
         margin-bottom: 6px;
         font-weight: 500;
-        color: #333;
+        color: var(--body-fg);
     }
 
     .form-group input[type="text"],
@@ -110,8 +121,8 @@
     .form-group select {
         width: 100%;
         padding: 10px 12px;
-        border: 1px solid #ccc;
-        border-radius: 4px;
+        border: 1px solid var(--border-color);
+        border-radius: 7px;
         font-size: 14px;
         box-sizing: border-box;
     }
@@ -120,44 +131,47 @@
     .form-group textarea:focus,
     .form-group select:focus {
         outline: none;
-        border-color: #417690;
+        border-color: var(--body-fg);
         box-shadow: 0 0 0 2px rgba(65, 118, 144, 0.2);
     }
 
     .form-group .help-text {
         font-size: 12px;
-        color: #999;
+        color: var(--body-quiet-color);
         margin-top: 4px;
     }
 
-    .form-row {
+    .upload-container .form-row {
+        flex-wrap: wrap;
+        padding: 0;
         display: flex;
         gap: 20px;
     }
 
-    .form-row .form-group {
-        flex: 1;
+    .upload-container .form-row .form-group {
+        flex: 1 1 230px;
+        min-width: 0;
     }
 
     .upload-btn {
         display: inline-block;
         padding: 12px 30px;
-        background: #417690;
-        color: #fff;
+        background: var(--body-fg);
+        color: var(--body-bg);
         border: none;
-        border-radius: 4px;
-        font-size: 16px;
+        border-radius: 7px;
+        font-size: 14px;
         font-weight: 500;
         cursor: pointer;
         transition: background 0.2s ease;
     }
 
     .upload-btn:hover:not(:disabled) {
-        background: #205067;
+        background: var(--body-quiet-color);
     }
 
     .upload-btn:disabled {
-        background: #ccc;
+        background: var(--border-color);
         cursor: not-allowed;
     }
 
@@ -172,27 +186,27 @@
 
     .progress-bar-wrapper {
         height: 24px;
-        background: #e9ecef;
-        border-radius: 4px;
+        background: var(--selected-row);
+        border-radius: 7px;
         overflow: hidden;
         margin-bottom: 10px;
     }
 
     .progress-bar {
         height: 100%;
-        background: #417690;
+        background: var(--body-fg);
         transition: width 0.3s ease;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fff;
+        color: var(--body-bg);
         font-size: 12px;
         font-weight: 500;
     }
 
     .progress-status {
         font-size: 14px;
-        color: #666;
+        color: var(--body-quiet-color);
     }
 
     .status-steps {
@@ -204,19 +218,19 @@
         align-items: center;
         gap: 10px;
         padding: 10px 0;
-        color: #999;
+        color: var(--body-quiet-color);
     }
 
     .status-step.active {
-        color: #417690;
+        color: var(--body-fg);
     }
 
     .status-step.complete {
-        color: #28a745;
+        color: var(--body-fg);
     }
 
     .status-step.error {
-        color: #dc3545;
+        color: var(--error-fg);
     }
 
     .status-icon {
@@ -230,20 +244,20 @@
 
     .alert {
         padding: 15px;
-        border-radius: 4px;
+        border-radius: 7px;
         margin-bottom: 20px;
     }
 
     .alert-success {
-        background: #d4edda;
-        color: #155724;
-        border: 1px solid #c3e6cb;
+        background: var(--selected-row);
+        color: var(--body-fg);
+        border: 1px solid var(--hairline-color);
     }
 
     .alert-error {
-        background: #f8d7da;
-        color: #721c24;
-        border: 1px solid #f5c6cb;
+        background: var(--darkened-bg);
+        color: var(--error-fg);
+        border: 1px solid var(--error-fg);
     }
 
     .alert a {
@@ -252,9 +266,9 @@
     }
 
     .size-limits {
-        background: #fff3cd;
-        border: 1px solid #ffc107;
-        border-radius: 4px;
+        background: var(--darkened-bg);
+        border: 1px solid var(--border-color);
+        border-radius: 7px;
         padding: 15px;
         margin-bottom: 20px;
         font-size: 13px;
@@ -280,15 +294,15 @@
 </style>
 {% endblock %}
 
+{% block content_title %}<h1>Upload large file</h1>{% endblock %}
 {% block content %}
 <div class="upload-container">
     <div class="upload-header">
-        <h1>Upload Large File</h1>
         <p>Upload files larger than 100MB directly to storage, bypassing server limits.</p>
     </div>
 
-    <div class="size-limits">
-        <strong>Maximum file sizes:</strong>
+    <details class="size-limits">
+        <summary>File size limits by format</summary>
         <ul>
             <li>Images: 1 GB</li>
             <li>Videos: 5 GB</li>
@@ -296,17 +310,17 @@
             <li>Documents: 500 MB</li>
             <li>Archives: 2 GB</li>
         </ul>
-    </div>
+    </details>
 
     <div id="alert-container"></div>
 
     <input type="file" id="file-input" />
 
-    <div class="drop-zone" id="drop-zone">
-        <div class="drop-zone-icon">📁</div>
-        <div class="drop-zone-text">Drop file here or click to browse</div>
-        <div class="drop-zone-hint">Supports large files up to 5GB</div>
-    </div>
+    <button type="button" class="drop-zone" id="drop-zone">
+        <span class="drop-zone-icon" aria-hidden="true"><svg width="26" height="26"><use href="{% static 'img/lucide/sprite.svg' %}#upload"></use></svg></span>
+        <span class="drop-zone-text">Drop a file here or browse</span>
+        <span class="drop-zone-hint">Upload directly to public media storage</span>
+    </button>
 
     <div class="file-info" id="file-info">
         <div class="file-info-row">
@@ -384,7 +398,7 @@
     </div>
 </div>
 
-<script nonce="{{ csp_nonce }}">
+<script {% csp_nonce_attr %}>
 document.addEventListener('DOMContentLoaded', function() {
     const dropZone = document.getElementById('drop-zone');
     const fileInput = document.getElementById('file-input');
@@ -426,7 +440,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Show alert
     function showAlert(type, message) {
-        alertContainer.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
+        const notice = document.createElement('div');
+        notice.className = 'alert alert-' + type;
+        notice.setAttribute('role', 'status');
+        notice.textContent = message;
+        alertContainer.replaceChildren(notice);
+        return notice;
     }
 
     // Update step status
@@ -633,19 +652,24 @@ document.addEventListener('DOMContentLoaded', function() {
 
             progressStatus.textContent = 'Upload complete!';
             progressBar.textContent = 'Done!';
-            progressBar.style.background = '#28a745';
+            progressBar.style.background = 'var(--body-fg)';
 
-            showAlert('success',
-                `File uploaded successfully! ` +
-                `<a href="/admin/engine/asset/${presignedData.asset_id}/change/">View Asset</a> | ` +
-                `<a href="/admin/engine/asset/">Back to Assets</a> | ` +
-                `<a href="" onclick="location.reload(); return false;">Upload Another</a>`
-            );
-
+            const notice = showAlert('success', 'File uploaded successfully.');
+            const assets = "{% url 'admin:engine_asset_changelist' %}";
+            for (const [label, href] of [
+                ['View asset', assets + encodeURIComponent(presignedData.asset_id) + '/change/'],
+                ['Back to assets', assets],
+                ['Upload another', location.pathname],
+            ]) {
+                const link = document.createElement('a');
+                link.href = href;
+                link.textContent = label;
+                notice.append(' · ', link);
+            }
         } catch (error) {
             console.error('Upload error:', error);
             progressStatus.textContent = 'Upload failed';
-            progressBar.style.background = '#dc3545';
+            progressBar.style.background = 'var(--error-fg)';
             progressBar.textContent = 'Error';
 
             // Mark current step as error

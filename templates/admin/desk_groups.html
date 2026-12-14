@@ -1,0 +1,14 @@
+{% load admin_desk static %}
+{% for title, icon, models in apps|desk_groups %}
+  <div class="module desk-group">
+    <table>
+      <caption><svg width="15" height="15" aria-hidden="true"><use href="{% static 'img/lucide/sprite.svg' %}#{{ icon }}"></use></svg>{{ title }}</caption>
+      {% for model in models %}
+        <tr class="model-{{ model.object_name|lower }}{% if model.admin_url and model.admin_url in request.path %} current-model{% endif %}">
+          <th scope="row">{% if model.admin_url %}<a href="{{ model.admin_url }}"{% if model.admin_url == request.path %} aria-current="page"{% endif %}>{{ model.name|capfirst }}</a>{% else %}{{ model.name|capfirst }}{% endif %}</th>
+          <td>{% if model.add_url %}<a href="{{ model.add_url }}" aria-label="Add {{ model.object_name }}" title="Add {{ model.object_name }}">+</a>{% endif %}</td>
+        </tr>
+      {% endfor %}
+    </table>
+  </div>
+{% empty %}<p>You don’t have permission to view or edit anything.</p>{% endfor %}

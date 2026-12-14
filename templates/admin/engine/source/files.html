@@ -1,0 +1,46 @@
+{% with group=inline_admin_formset formset=inline_admin_formset.formset %}
+<div class="js-inline-admin-formset inline-group" id="{{ formset.prefix }}-group"
+     data-inline-type="stacked" data-inline-formset="{{ group.inline_formset_data }}">
+  <fieldset class="module" aria-labelledby="{{ formset.prefix }}-heading">
+    <h2 class="inline-heading" id="{{ formset.prefix }}-heading">Research files</h2>
+    {{ formset.management_form }}
+    {{ formset.non_form_errors }}
+    {% for row in group %}
+      <div class="inline-related rs-file{% if row.original %} has_original{% endif %}{% if forloop.last and group.has_add_permission %} empty-form last-related{% endif %}"
+           id="{{ formset.prefix }}-{% if forloop.last and group.has_add_permission %}empty{% else %}{{ forloop.counter0 }}{% endif %}">
+        <h3>
+          <span class="inline_label">{% if row.original %}{{ row.original.original_filename|default:"Archived file" }}{% else %}New research file #{{ forloop.counter }}{% endif %}</span>
+          {% if formset.can_delete and group.has_delete_permission and row.original %}
+            <span class="delete">{{ row.deletion_field.field }} {{ row.deletion_field.label_tag }}</span>
+          {% endif %}
+        </h3>
+        {{ row.form.non_field_errors }}
+        <div class="rs-file-fields">
+          {% for section in row %}{% for line in section %}{% for field in line %}
+            {% if field.is_readonly %}
+              {# Never resolve a storage URL, including for a view-only parent form. #}
+              {% if row.original and field.field.name != "file" %}
+                <div><small>{{ field.field.label|capfirst }}</small>{{ field.contents }}</div>
+              {% endif %}
+            {% else %}
+              <div class="rs-input-{{ field.field.name }}">
+                {{ field.field.errors }}
+                {% if field.field.name == 'is_public' %}
+                  <label>{{ field.field }} Allow readers to access this file</label><small id="{{ field.field.id_for_label }}_helptext">Only if you have permission to share it.</small>
+                {% else %}
+                  <label for="{{ field.field.id_for_label }}">{% if field.field.name == 'file' and row.original %}Replace file{% else %}{{ field.field.label }}{% endif %}</label>
+                  {{ field.field }}
+                  {% if field.field.name == 'file' %}<small id="{{ field.field.id_for_label }}_helptext">PDF, DOC, DOCX or HTML</small>{% endif %}
+                {% endif %}
+                {% if field.field.name == "label" %}<small id="{{ field.field.id_for_label }}_helptext">For example, preprint or supplement</small>{% endif %}
+              </div>
+            {% endif %}
+          {% endfor %}{% endfor %}{% endfor %}
+        </div>
+        {% if row.needs_explicit_pk_field %}{{ row.pk_field.field }}{% endif %}
+        {% if row.fk_field %}{{ row.fk_field.field }}{% endif %}
+      </div>
+    {% endfor %}
+  </fieldset>
+</div>
+{% endwith %}

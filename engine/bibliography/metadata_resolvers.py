@@ -52,7 +52,8 @@ def classify_identifier(raw: str) -> tuple[str, str]:
         return ("doi", text)
     if text.lower().startswith(("http://", "https://")):
         return ("url", text)
-    compact = re.sub(r"[\s\-]", "", text)
+    digits = re.sub(r"^isbn(?:-1[03])?\s*:?\s*", "", text, flags=re.I)
+    compact = re.sub(r"[\s\-]", "", digits)
     if re.fullmatch(r"\d{9}[\dXx]|\d{13}", compact):
         return ("isbn", compact.upper())
     return ("title", text)

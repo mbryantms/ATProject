@@ -68,6 +68,7 @@ function initEditor() {
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged) {
       syncToTextarea(update.view);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
   });
 
@@ -337,9 +338,9 @@ function initEditor() {
     console.warn('CM6: failed to mount markdown helper', err);
   }
 
-  // The asset drawer: browse/upload/edit assets beside the editor.
+  // The asset drawer: browse/upload/edit assets from the editor.
   const panelUrl = textarea.dataset.cmAssetsPanelUrl || '';
-  if (panelUrl && uploadUrl) {
+  if (panelUrl) {
     try {
       mountAssetDrawer({
         view,

@@ -1,0 +1,7 @@
+{% extends "admin/base_site.html" %}
+{% block content %}<div class="ops"><p>Visible posts, pages and collections only. Markdown matches include examples. Verify rights and contextual alt text before publishing.</p>
+{% for asset in assets %}<section>
+<h2><a href="{% url 'admin:engine_asset_change' asset.pk %}">@asset:{{ asset.key }}</a> · {{ asset.locations|length }} locations</h2>
+<p>{% if asset.asset_type == 'image' %}{{ asset.alt_text|default:"Missing alt text" }} · {% endif %}{{ asset.credit|default:"Missing credit" }} · {{ asset.license|default:"Missing license" }}</p>
+{% for label,url,reason in asset.locations %}<a class="op-line" href="{{ url }}">{{ label }}<span>{{ reason }}</span></a>{% empty %}<p>No usage found in the selected scope.</p>{% endfor %}
+</section>{% endfor %}</div>{% endblock %}

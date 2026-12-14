@@ -4,7 +4,7 @@
 {% block extrastyle %}
   {{ block.super }}
   <link rel="stylesheet" href="{% static 'css/admin-common.css' %}">
-  <style>
+  <style {% csp_nonce_attr %}>
     .mk-dashboard-grid {
       display: grid;
       gap: 1.5rem;
@@ -57,9 +57,9 @@
       font-weight: 600;
     }
     .mk-banner-error {
-      background: #fdecea;
-      border: 1px solid #f5c6cb;
-      color: #611a15;
+      background: var(--darkened-bg);
+      border: 1px solid var(--error-fg);
+      color: var(--error-fg);
       padding: 0.75rem 1rem;
       border-radius: 4px;
       margin-bottom: 1rem;
@@ -77,6 +77,11 @@
 {% block content_title %}<h1>Celery status</h1>{% endblock %}
 
 {% block content %}
+<div class="ops op-tools">
+  {% if perms.engine.view_asset or perms.engine.change_asset %}<a href="{% url 'admin:engine_asset_changelist' %}?quality=failed">Failed media renditions</a>{% endif %}
+  {% if perms.engine.view_post or perms.engine.change_post %}<a href="{% url 'admin:desk_renders' %}">Failed renders and retries</a>{% endif %}
+  {% if perms.engine.view_source or perms.engine.change_source %}<a href="{% url 'admin:desk_sync' %}">Zotero runs</a>{% endif %}
+</div>
 <p class="help">
   Live read of <code>celery.control.inspect()</code>. Data comes from the
   broker (Redis), not from <code>TaskResult</code>. Cached for a few

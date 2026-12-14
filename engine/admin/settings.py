@@ -8,8 +8,69 @@ from engine.markdown import dropcaps
 from engine.models import SiteSettings
 
 
+class SettingsForm(forms.ModelForm):
+    # Keep the persisted key out of both editable and read-only form fields.
+    replacement_key = forms.CharField(
+        required=False,
+        max_length=100,
+        label="New Zotero API key",
+        widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}),
+        help_text="Leave blank to keep the current key. Enter a new one to replace it.",
+    )
+    remove_key = forms.BooleanField(
+        required=False, label="Remove the saved key and disconnect Zotero"
+    )
+
+    class Meta:
+        model = SiteSettings
+        exclude = ("zotero_api_key",)
+
+    def clean(self):
+        data = super().clean()
+        if data.get("replacement_key") and data.get("remove_key"):
+            self.add_error("replacement_key", "Either replace the key or remove it.")
+        return data
+
+    def save(self, commit=True):
+        obj = super().save(commit=False)
+        if self.cleaned_data.get("remove_key"):
+            obj.zotero_api_key = ""
+        elif self.cleaned_data.get("replacement_key"):
+            obj.zotero_api_key = self.cleaned_data["replacement_key"]
+        if commit:
+            obj.save()
+            self.save_m2m()
+        return obj
+
+
 @admin.register(SiteSettings)
 class SiteSettingsAdmin(admin.ModelAdmin):
+    form = SettingsForm
+
+    @admin.display(description="Zotero credentials")
+    def key_status(self, obj):
+        return "Key configured" if obj and obj.zotero_api_key else "No key saved"
+
+    def get_fieldsets(self, request, obj=None):
+        if self.has_change_permission(request, obj) or (
+            obj is None and self.has_add_permission(request)
+        ):
+            return self.fieldsets
+        return [
+            (
+                name,
+                {
+                    **opts,
+                    "fields": tuple(
+                        f
+                        for f in opts["fields"]
+                        if f not in ("replacement_key", "remove_key")
+                    ),
+                },
+            )
+            for name, opts in self.fieldsets
+        ]
+
     class Media:
         # admin-post-aux.js + admin-post.css power the citation-style "?"
         # sample panel reused on this page.
@@ -62,7 +123,9 @@ class SiteSettingsAdmin(admin.ModelAdmin):
                 "fields": (
                     "zotero_library_id",
                     "zotero_library_type",
-                    "zotero_api_key",
+                    "key_status",
+                    "replacement_key",
+                    "remove_key",
                     "zotero_last_sync_version",
                     "zotero_last_sync_at",
                 ),
@@ -71,7 +134,7 @@ class SiteSettingsAdmin(admin.ModelAdmin):
             },
         ),
     )
-    readonly_fields = ("zotero_last_sync_version", "zotero_last_sync_at")
+    readonly_fields = ("key_status", "zotero_last_sync_version", "zotero_last_sync_at")
 
     def get_urls(self):
         custom = [

@@ -325,10 +325,12 @@
   color: var(--body-quiet-color);
 }
 .markdown-preview-modal .mk-lint {
+  max-height: 18vh;
+  overflow: auto;
   padding: 0 16px;
 }
 .markdown-preview-modal .mk-lint-box {
-  background: var(--message-warning-bg, #ffc);
+  background: var(--darkened-bg);
   color: var(--body-fg);
   border: 1px solid var(--border-color);
   padding: 8px 12px;
@@ -876,65 +878,12 @@
 
 /* --- Asset drawer --- */
 
-.atp-editor-flex {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  width: 100%;
-}
-
-.atp-editor-flex > .cm-editor {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.atp-asset-drawer {
-  position: relative;
-  flex: 0 0 320px;
-  max-width: 320px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--body-bg);
-  display: flex;
-  flex-direction: column;
-}
-
-.atp-asset-drawer.collapsed {
-  flex-basis: 34px;
-  max-width: 34px;
-}
-
-.atp-asset-drawer.collapsed .atp-drawer-body {
-  display: none;
-}
-
 .atp-asset-drawer.drop-target {
   outline: 2px dashed var(--link-fg, #447e9b);
   outline-offset: -4px;
 }
 
-.atp-drawer-toggle {
-  writing-mode: vertical-rl;
-  border: none;
-  background: var(--darkened-bg);
-  color: var(--body-fg);
-  font-size: 12px;
-  padding: 10px 8px;
-  cursor: pointer;
-  border-radius: 3px 0 0 3px;
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-}
-
-.atp-asset-drawer:not(.collapsed) .atp-drawer-toggle {
-  border-right: 1px solid var(--border-color);
-  border-radius: 3px 0 0 3px;
-}
-
 .atp-drawer-body {
-  margin-left: 34px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1209,25 +1158,6 @@
 
 .atp-card-edit textarea {
   min-height: 44px;
-}
-
-@media (max-width: 1024px) {
-  .atp-editor-flex {
-    flex-direction: column;
-  }
-  .atp-asset-drawer,
-  .atp-asset-drawer.collapsed {
-    flex-basis: auto;
-    max-width: none;
-  }
-  .atp-drawer-toggle {
-    position: static;
-    writing-mode: horizontal-tb;
-    border-radius: 3px;
-  }
-  .atp-drawer-body {
-    margin-left: 0;
-  }
 }
 
 /* --- Asset reference mini toolbar + focal point picker --- */

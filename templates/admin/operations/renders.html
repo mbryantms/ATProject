@@ -1,0 +1,11 @@
+{% extends "admin/base_site.html" %}
+{% block content %}<div class="ops"><section>
+<h2>Failed renders · {{ rows.paginator.count }}</h2>
+<p>Only failures for the latest version appear here. Check the article and <a href="{% url 'admin:celery_status' %}">worker status</a> first. Allow two minutes between retries.</p>
+{% for row in rows %}<form class="op-line" method="post">{% csrf_token %}
+<input type="hidden" name="post" value="{{ row.post_id }}"><input type="hidden" name="generation" value="{{ row.generation }}">
+<a href="{% url 'admin:engine_post_change' row.post_id %}">{{ row.post.title }}</a>
+<span>{{ row.reason }} · {{ row.failed_at|timesince }} ago{% if row.retry_at %} · Retried {{ row.retry_at|timesince }} ago{% endif %}</span>
+{% if perms.engine.change_post %}<button>Retry render</button>{% endif %}</form>
+{% empty %}<p>No current render failures.</p>{% endfor %}</section>
+{% include "admin/operations/pager.html" %}</div>{% endblock %}

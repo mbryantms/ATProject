@@ -18,7 +18,18 @@ function getCookie(name) {
 export function makeLintSource(url, getOwnerId, getOwnerType) {
   return async (view) => {
     const content = view.state.doc.toString();
-    if (!content) return [];
+    const report = (diagnostics) => {
+      if (view.state.doc.toString() === content) {
+        view.dom.dispatchEvent(
+          new CustomEvent('desk:lint', {
+            bubbles: true,
+            detail: { content, diagnostics },
+          }),
+        );
+      }
+      return diagnostics || [];
+    };
+    if (!content) return report([]);
 
     const form = new FormData();
     form.append('content', content);
@@ -34,16 +45,36 @@ export function makeLintSource(url, getOwnerId, getOwnerType) {
         body: form,
         credentials: 'same-origin',
       });
-      if (!res.ok) return [];
+      if (!res.ok) return report(null);
       const data = await res.json();
-      return (data.diagnostics || []).map((d) => ({
-        from: Math.max(0, Math.min(d.from, content.length)),
-        to: Math.max(0, Math.min(d.to, content.length)),
-        severity: d.severity || 'warning',
-        message: d.message || '',
-      }));
+      // Python counts code points. CodeMirror addresses UTF-16 code units.
+      const items = data.diagnostics || [];
+      const offsets = new Map();
+      if (items.length) {
+        let index = 0,
+          units = 0;
+        const points = [...new Set(items.flatMap((d) => [d.from, d.to]))].sort(
+          (a, b) => a - b,
+        );
+        for (const point of points) {
+          while (index < point && units < content.length) {
+            units += content.codePointAt(units) > 65535 ? 2 : 1;
+            index++;
+          }
+          offsets.set(point, units);
+        }
+      }
+      return report(
+        items.map((d) => ({
+          kind: d.kind,
+          from: offsets.get(d.from),
+          to: offsets.get(d.to),
+          severity: d.severity || 'warning',
+          message: d.message || '',
+        })),
+      );
     } catch {
-      return [];
+      return report(null);
     }
   };
 }

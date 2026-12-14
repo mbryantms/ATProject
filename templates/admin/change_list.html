@@ -1,0 +1,21 @@
+{% extends "admin/change_list.html" %}
+{% block search %}{{ block.super }}
+{% if opts.app_label == "engine" and not is_popup %}
+<div class="ops op-tools">
+<details><summary>Save queue</summary>
+<form method="post" action="{% url 'admin:desk_queues' %}" class="op-tools">{% csrf_token %}
+  <input type="hidden" name="model" value="{{ opts.model_name }}"><input type="hidden" name="query" value="{{ request.GET.urlencode }}">
+  <input aria-label="Queue name" name="name" maxlength="72" placeholder="Queue name" required>
+  <button>Save to workspace</button><span>Reuse a name to update its filters.</span>
+</form></details>
+{% if opts.model_name == "source" %}
+<a href="{% url 'admin:desk_duplicates' %}">Possible duplicates</a>
+<a href="{% url 'admin:desk_sync' %}">Zotero review</a>
+{% if perms.engine.view_sourcefile or perms.engine.change_sourcefile %}<a href="{% url 'admin:desk_archive' %}">Archive</a>{% endif %}
+{% elif opts.model_name == "post" %}<a href="?editorial=mine">My writing</a><a href="{% url 'admin:desk_renders' %}">Render recovery</a>
+{% elif opts.model_name == "asset" %}<a href="?quality=alt">Missing alt</a><a href="?quality=rights">Rights review</a>
+{% elif opts.model_name == "tag" or opts.model_name == "category" %}<a href="{% url 'admin:desk_topics' %}?kind={{ opts.model_name }}">View hierarchy</a><span>Change a parent to move a branch. Select two topics to merge and redirect the old URL.</span>{% endif %}
+</div>
+{% if request.GET.quality == "failed" %}<p>Select affected assets and run image or video rendition generation to retry.</p>{% endif %}
+{% if request.GET.review == "duplicates" %}<p>Matches share a title, DOI, ISBN or URL. Check editions and chapters, then select two sources and choose Merge.</p>{% endif %}
+{% endif %}{% endblock %}

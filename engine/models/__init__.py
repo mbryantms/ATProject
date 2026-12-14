@@ -29,6 +29,14 @@ from .base import (
 
 # Citation (bibliography)
 from .citation import PageFurtherReading, PostCitation, PostFurtherReading
+from .desk import (
+    CitationAlias,
+    RenderFailure,
+    SavedQueue,
+    SyncRun,
+    TopicRedirect,
+    ZoteroProposal,
+)
 
 # Organization models
 from .organization import (
@@ -38,7 +46,7 @@ from .organization import (
 )
 
 # Page model
-from .page import Page, PageFeaturedCategory, PageFeaturedTag
+from .page import Page, PageFeaturedCategory, PageFeaturedTag, PageWorkingCopy
 
 # Post models
 from .post import (
@@ -50,8 +58,10 @@ from .post import (
     PostRevision,
     PostSimilarity,
     PostSlugHistory,
+    PostWorkingCopy,
     PublishedEdition,
 )
+from .recovery import EditorRecovery
 
 # Settings
 from .settings import SiteSettings
@@ -98,11 +108,20 @@ __all__ = [
     "PostManager",
     "InternalLink",
     "PostRevision",
+    "PostWorkingCopy",
     "PublishedEdition",
     "PostSimilarity",
     "PostSlugHistory",
     # Page
     "Page",
+    "PageWorkingCopy",
+    "EditorRecovery",
+    "CitationAlias",
+    "TopicRedirect",
+    "SavedQueue",
+    "SyncRun",
+    "ZoteroProposal",
+    "RenderFailure",
     "PageFeaturedTag",
     "PageFeaturedCategory",
     "PageFurtherReading",

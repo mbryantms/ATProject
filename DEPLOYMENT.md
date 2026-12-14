@@ -224,9 +224,47 @@ Alternatively, set `REDIS_URL` manually using the Redis connection string from R
 
 The Dockerfile's `CMD` runs `python manage.py migrate --noinput` before starting
 Gunicorn, so every web-service deploy applies pending migrations automatically.
-Nothing to enable in Railway — this is what happens when the **Start Command**
-is left empty. (The worker and beat services should keep their explicit start
-commands and not run migrations.)
+Keep this default for a single web process with no separate migration job.
+For a separate pre-deploy command, run `python manage.py migrate --noinput`
+once and set `MIGRATE_ON_START=0` on web. Never make both paths responsible.
+Worker and beat must use their explicit Celery start commands.
+
+### Studio release checklist (0051 through 0054)
+
+1. Verify a recoverable database backup and the previous image. Pause editorial
+   writes, scheduled publication, imports and cleanup. Drain active jobs.
+   Check both storage destinations on web and worker. Keep the research
+   bucket private. Do not put credentials in build arguments or logs.
+2. Build one image for all services. Check the static manifest and run
+   `python manage.py check --deploy --fail-level WARNING` against the intended
+   configuration. Inspect `python manage.py migrate --plan` before the single
+   migration run. Use a direct PostgreSQL connection for migrations.
+3. Apply working copies (0051), recovery (0052), the concurrent source index
+   (0053) and editorial operations (0054) in order. Run 0053 outside any
+   enclosing transaction. Verify `python manage.py migrate --check` and
+   `SELECT indisvalid, indisready FROM pg_index WHERE indexrelid = 'source_vector_gin'::regclass`.
+   Both flags must be true. If interrupted, stop the rollout and inspect the
+   index and migration record. Reconcile any invalid index before retrying.
+4. Start the updated worker, web and a single beat instance. Confirm
+   `celery -A ATProject inspect ping` and `celery -A ATProject inspect registered`
+   show a responsive worker with publishing, rendering, media cleanup and
+   bibliography jobs. Check `/ready/`, the editor, a preview with a citation,
+   and hashed Studio assets. Re-enable writes and scheduled work only when
+   all services are on the same release. Use disposable data for tests of
+   publish, PDF sharing and revocation.
+5. The default file scheduler has no media purge. Before enabling a separate
+   schedule, run `python manage.py cleanup_assets --unused-assets --dry-run --days 30`.
+   CLI and scheduled cleanup default to 30 days in trash and leave stored
+   files in place. Deleting stored files cannot be undone by rolling back code.
+
+**Recovery.** For an editor UI issue, try `?studio=0` on the post form.
+For a release failure, pause writes and beat, drain jobs, then roll back
+all services together while retaining the additive schema. Old code cannot
+resolve new aliases or see working copies. After merges or key changes,
+keep editing and rendering paused until an alias-aware build is available.
+Prefer a forward fix. Reversing migrations discards editorial data.
+Rehearse a reverse to 0050 only on an isolated copy. A database restore also
+requires reconciling files and writes since the backup.
 
 ---
 

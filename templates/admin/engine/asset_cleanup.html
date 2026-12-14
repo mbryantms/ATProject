@@ -1,6 +1,7 @@
 {% extends "admin/base_site.html" %}
 {% load static %}
 
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'css/admin-common.css' %}" {% csp_nonce_attr %}>{% endblock %}
 {% block title %}Asset Cleanup | {{ site_title }}{% endblock %}
 
 {% block breadcrumbs %}
@@ -13,7 +14,7 @@
 {% endblock %}
 
 {% block content %}
-<h1>Asset cleanup</h1>
+<p class="su-hint">Preview before deleting. Retention starts when a file enters the trash. Attachments, collections and references in writing, revisions and recoverable drafts are protected. A preview expires after 30 minutes. Deleting an asset removes its renditions too.</p>
 
 <div class="mk-card-grid">
   <section class="mk-card mk-card--info">
@@ -27,7 +28,7 @@
       <div class="mk-stat-card">
         <div class="mk-stat-card__value mk-stat-card__value--warn">{{ stats.unused_assets }}</div>
         <div class="mk-stat-card__label">Unused assets</div>
-        <div class="mk-stat-card__hint">Not linked to any posts</div>
+        <div class="mk-stat-card__hint">No post, page or collection links</div>
       </div>
       <div class="mk-stat-card">
         <div class="mk-stat-card__value mk-stat-card__value--muted">{{ stats.soft_deleted }}</div>
@@ -49,21 +50,21 @@
 
       <div class="mk-form-row">
         <label class="mk-form-row__check">
-          <input type="checkbox" name="cleanup_renditions" checked>
+          <input type="checkbox" name="cleanup_renditions"{% if request.method == "GET" or request.POST.cleanup_renditions %} checked{% endif %}>
           <span>Clean up orphaned renditions</span>
         </label>
       </div>
 
       <div class="mk-form-row">
         <label class="mk-form-row__check">
-          <input type="checkbox" name="cleanup_unused" checked>
+          <input type="checkbox" name="cleanup_unused"{% if request.method == "GET" or request.POST.cleanup_unused %} checked{% endif %}>
           <span>Clean up unused soft-deleted assets</span>
         </label>
       </div>
 
       <div class="mk-form-row">
         <label class="mk-form-row__check">
-          <input type="checkbox" name="delete_files" id="delete-files-checkbox">
+          <input type="checkbox" name="delete_files" id="delete-files-checkbox"{% if request.POST.delete_files %} checked{% endif %}>
           <span class="mk-bold" style="color: var(--delete-button-bg);">
             Delete files from R2 storage
           </span>
@@ -76,21 +77,17 @@
       <div class="mk-form-row">
         <label for="days_old" style="display:block;margin-bottom:4px;">Only items older than:</label>
         <select id="days_old" name="days_old" class="mk-form-row__select">
-          <option value="7">7 days</option>
-          <option value="14">14 days</option>
-          <option value="30" selected>30 days</option>
-          <option value="60">60 days</option>
-          <option value="90">90 days</option>
+          {% for age in days_options %}<option value="{{ age }}"{% if age == days_old %} selected{% endif %}>{{ age }} days</option>{% endfor %}
         </select>
       </div>
 
       <div class="mk-form-row">
         <label class="mk-form-row__check">
-          <input type="checkbox" name="run_async" checked>
+          <input type="checkbox" name="run_async"{% if request.method == "GET" or request.POST.run_async %} checked{% endif %}>
           <span>Run asynchronously (via Celery)</span>
         </label>
         <div class="mk-form-row__help">
-          Recommended for large cleanups. Results available in Celery task results.
+          For large cleanups, let the worker recheck this selection before deleting.
         </div>
       </div>
 
@@ -98,9 +95,12 @@
         <button type="submit" name="action" value="preview" class="mk-btn mk-btn--secondary">
           Preview changes
         </button>
+        {% if review %}
+        <input type="hidden" name="review" value="{{ review }}">
         <button type="submit" name="action" value="cleanup" id="cleanup-button" class="mk-btn mk-btn--danger">
-          Run cleanup
+          Confirm cleanup
         </button>
+        {% endif %}
       </div>
     </form>
   </section>
@@ -146,8 +146,7 @@
     <p>
       <strong>Task queued.</strong><br>
       Task ID: <code class="mk-code">{{ cleanup_results.task_id }}</code><br>
-      Check results in
-      <a href="{% url 'admin:django_celery_results_taskresult_changelist' %}">Celery task results</a>.
+      Follow <a href="{% url 'admin:celery_status' %}">worker activity</a> and refresh the preview to verify remaining items.
     </p>
   {% else %}
     <ul class="mk-inline-list">
@@ -174,28 +173,23 @@
 <section class="mk-card" style="margin-top:20px;">
   <h2>Scheduled cleanup</h2>
   <p>
-    A weekly cleanup runs every Sunday at 03:00 UTC via <code class="mk-code">engine.tasks.cleanup_orphaned_assets</code>
-    (seeded by migration). Review or adjust it at
-    <a href="{% url 'admin:django_celery_beat_periodictask_changelist' %}">Periodic tasks</a>.
-  </p>
-  <p class="mk-muted" style="font-size:12px;">
-    Note: using <code class="mk-code">DatabaseScheduler</code> polls the DB every few seconds and
-    prevents Neon from scaling to zero on quiet projects. For low-traffic sites, disable the
-    scheduled task and run cleanup manually from this page.
+    The default scheduler does not run media cleanup. If you schedule
+    <code class="mk-code">engine.tasks.cleanup_orphaned_assets</code>, it uses the same trash and reference checks.
+    Review its retention period and file deletion settings separately.
   </p>
 </section>
 
-<script nonce="{{ csp_nonce }}">
-document.getElementById('delete-files-checkbox').addEventListener('change', function() {
-  const btn = document.getElementById('cleanup-button');
-  if (this.checked) {
-    btn.classList.remove('mk-btn--warn');
-    btn.classList.add('mk-btn--danger');
-    btn.textContent = 'Run cleanup (+ delete R2 files)';
-  } else {
-    btn.classList.remove('mk-btn--danger');
-    btn.classList.add('mk-btn--warn');
-    btn.textContent = 'Run cleanup';
+<script {% csp_nonce_attr %}>
+document.getElementById('cleanup-form').addEventListener('submit', function(event) {
+  if (event.submitter?.value === 'cleanup' && !confirm(document.getElementById('delete-files-checkbox').checked
+      ? 'Permanently delete these records and their R2 files?'
+      : 'Permanently delete these records?')) event.preventDefault();
+});
+document.getElementById('cleanup-form').addEventListener('change', function(event) {
+  const btn=document.getElementById('cleanup-button');
+  if (btn && event.target.name !== 'run_async') {
+    btn.disabled=true;
+    btn.textContent="Preview changes again";
   }
 });
 </script>

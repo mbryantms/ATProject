@@ -1,15 +1,15 @@
 {% extends "admin/change_list.html" %}
 
 {% block object-tools-items %}
-<li>
+{% if has_add_permission %}<li>
     <a href="{% url 'admin:engine_asset_presigned_upload' %}" class="addlink mk-object-tool mk-object-tool--primary">
         Upload large file
     </a>
-</li>
-<li>
+</li>{% endif %}
+{% if perms.engine.delete_asset %}<li>
     <a href="{% url 'admin:engine_asset_cleanup' %}" class="viewlink mk-object-tool">
-        🧹 Cleanup
+        Cleanup
     </a>
-</li>
+</li>{% endif %}
 {{ block.super }}
 {% endblock %}

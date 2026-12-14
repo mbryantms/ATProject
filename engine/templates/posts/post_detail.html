@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends preview_base|default:"base.html" %}
 {% load markdown_tags %}
 
 {% block body_class %} class="article-view"{% endblock %}

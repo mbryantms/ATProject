@@ -6,6 +6,7 @@ across different admin classes.
 """
 
 from django.contrib import admin, messages
+from django.contrib.admin import ActionLocation
 from django.utils import timezone
 
 
@@ -39,20 +40,29 @@ class SoftDeleteAdminMixin:
             return self.model.all_objects.get_queryset()
         return qs
 
-    @admin.action(description="Soft delete selected")
+    def get_actions(self, request, action_location=ActionLocation.CHANGE_LIST):
+        actions = super().get_actions(request, action_location=action_location)
+        actions.pop("delete_selected", None)
+        return actions
+
+    @admin.action(permissions=["delete"], description="Move selected to trash")
     def soft_delete_selected(self, request, queryset):
         update_fields = {"is_deleted": True}
         if hasattr(self.model, "deleted_at"):
             update_fields["deleted_at"] = timezone.now()
-        count = queryset.update(**update_fields)
+        count = queryset.filter(is_deleted=not update_fields["is_deleted"]).update(
+            **update_fields
+        )
         self.message_user(
-            request, f"Soft-deleted {count} item(s).", level=messages.SUCCESS
+            request, f"Moved to trash: {count} item(s).", level=messages.SUCCESS
         )
 
-    @admin.action(description="Restore selected (clear soft delete)")
+    @admin.action(permissions=["change"], description="Restore selected from trash")
     def restore_selected(self, request, queryset):
         update_fields = {"is_deleted": False}
         if hasattr(self.model, "deleted_at"):
             update_fields["deleted_at"] = None
-        count = queryset.update(**update_fields)
+        count = queryset.filter(is_deleted=not update_fields["is_deleted"]).update(
+            **update_fields
+        )
         self.message_user(request, f"Restored {count} item(s).", level=messages.SUCCESS)

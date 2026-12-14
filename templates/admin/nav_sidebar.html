@@ -1,0 +1,5 @@
+<button type="button" class="sticky toggle-nav-sidebar" id="toggle-nav-sidebar" aria-label="Toggle navigation"></button>
+<nav class="sticky" id="nav-sidebar" aria-label="Administration">
+  <input type="search" id="nav-filter" placeholder="Find a tool…" aria-label="Filter navigation items">
+  {% include "admin/desk_groups.html" with apps=available_apps %}
+</nav>

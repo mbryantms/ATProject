@@ -23,6 +23,12 @@ def render_markdown(text, context=None):
 
     # Markdown conversion using pypandoc
     pandoc_config = get_pandoc_config()
+    if context.get("preview_mathml"):
+        # The admin iframe intentionally disallows scripts, including MathJax.
+        pandoc_config["extra_args"] = [
+            "--mathml" if arg == "--mathjax" else arg
+            for arg in pandoc_config["extra_args"]
+        ]
 
     html = pypandoc.convert_text(
         text,
