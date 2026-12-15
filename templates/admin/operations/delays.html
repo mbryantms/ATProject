@@ -1,0 +1,14 @@
+{% if delays %}
+<section class="desk-delay" aria-label="Publication and rendering delays">
+  <h2>Oldest pending work</h2>
+  {% for row in delays %}
+    <div class="op-line">
+      <strong>{% if row.late %}Check now · {% endif %}{{ row.label }}</strong>
+      <a href="{% url 'admin:engine_post_change' row.pk %}">{{ row.title|default:"Untitled" }}</a>
+      {% if row.since %}<time datetime="{{ row.since|date:'c' }}">{{ row.since|timesince }} ago · {{ row.since|date:"M j, H:i T" }}</time>{% else %}<span>Start time unknown</span>{% endif %}
+      <a href="{% url 'admin:engine_post_changelist' %}?{{ row.filters }}">Review queue</a>
+    </div>
+  {% endfor %}
+  <p>Check renders after 10 minutes and overdue publication after 5. Pending time includes processing. Failed renders and blocked schedules have separate queues.</p>
+</section>
+{% endif %}

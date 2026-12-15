@@ -188,15 +188,28 @@ def merge_sources(old, new):
     move_links(old, new)
     # Never widen reader access when a citation or file changes owner.
     SourceFile.objects.filter(source__in=[old, new], is_public=True).update(
-        is_public=False, updated_at=timezone.now()
+        is_public=False,
+        rights_checked_at=None,
+        rights_checked_by=None,
+        rights_note="",
+        updated_at=timezone.now(),
     )
-    old.files.update(source=new, updated_at=timezone.now())
+    old.files.update(
+        source=new,
+        rights_checked_at=None,
+        rights_checked_by=None,
+        rights_note="",
+        updated_at=timezone.now(),
+    )
     old.former_keys.update(source=new)
     Source.all_objects.filter(merged_into=old).update(merged_into=new)
     CitationAlias.objects.create(key=old.citation_key, source=new)
     if not new.zotero_key and old.zotero_key:
         new.zotero_library = old.zotero_library
-        new.zotero_pdf_issue = old.zotero_pdf_issue
+        # A pending job targets the old record ID. Surface it for a targeted retry.
+        new.zotero_pdf_issue = (
+            "lookup" if old.zotero_pdf_issue == "pending" else old.zotero_pdf_issue
+        )
         new.zotero_key, new.zotero_raw, new.zotero_version = (
             old.zotero_key,
             old.zotero_raw,

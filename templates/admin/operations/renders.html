@@ -1,5 +1,5 @@
 {% extends "admin/base_site.html" %}
-{% block content %}<div class="ops"><section>
+{% block content %}<div class="ops">{% include "admin/operations/delays.html" %}<section>
 <h2>Failed renders · {{ rows.paginator.count }}</h2>
 <p>Only failures for the latest version appear here. Check the article{% if perms.engine.view_operations %} and <a href="{% url 'admin:celery_status' %}">worker status</a>{% endif %} first. Allow two minutes between retries.</p>
 {% for row in rows %}<form class="op-line" method="post">{% csrf_token %}

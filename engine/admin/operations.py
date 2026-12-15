@@ -168,9 +168,7 @@ def running_renders(queryset):
     """Observe only pending generations. Failures take precedence over retry activity."""
     from engine.tasks import render_marker
 
-    pending = queryset.filter(render_pending=True).exclude(
-        render_failure__generation=F("render_generation")
-    )
+    pending = pending_renders(queryset)
     from itertools import batched
 
     rows = pending.order_by().values_list("pk", "render_generation").iterator()
@@ -185,6 +183,67 @@ def running_renders(queryset):
     return active
 
 
+RENDER_DELAY = timezone.timedelta(minutes=10)
+SCHEDULE_DELAY = timezone.timedelta(minutes=5)
+
+
+def pending_renders(qs):
+    return qs.filter(render_pending=True).exclude(
+        render_failure__generation=F("render_generation")
+    )
+
+
+def publication_delays(request, *, include_healthy=False):
+    """Observe database state, independently of worker replies and broker depth."""
+    if not can(request, "post"):
+        return []
+    enabled = SiteSettings.objects.filter(
+        pk=1, enable_scheduled_publishing=True
+    ).exists()
+    now = timezone.now()
+    posts = Post.objects.all()
+    rows = []
+    for label, query, field, threshold, filters, normal in [
+        (
+            "Pending render",
+            pending_renders(posts),
+            "render_pending_since",
+            RENDER_DELAY,
+            "editorial=delayed",
+            "editorial=pending",
+        ),
+        (
+            "Overdue publication",
+            Post.schedule_queue(posts, "overdue", enabled),
+            "published_at",
+            SCHEDULE_DELAY,
+            "schedule=overdue",
+            "schedule=overdue",
+        ),
+    ]:
+        oldest = (
+            query.order_by(F(field).asc(nulls_last=True), "pk")
+            .values("pk", "title", field)
+            .first()
+        )
+        if not oldest:
+            continue
+        since = oldest[field]
+        late = bool(since and now - since >= threshold)
+        if late or include_healthy or not since:
+            rows.append(
+                {
+                    "title": oldest["title"],
+                    "pk": oldest["pk"],
+                    "label": label,
+                    "since": since,
+                    "late": late,
+                    "filters": filters if late else normal,
+                }
+            )
+    return rows
+
+
 def articles(qs, mode, user):
     if mode == "mine":
         return qs.filter(Q(author=user) | Q(co_authors=user)).distinct()
@@ -192,10 +251,14 @@ def articles(qs, mode, user):
         return qs.filter(research_review=True, evidence_note__regex=r"^\s*$")
     if mode == "failed":
         return qs.filter(render_failure__generation=F("render_generation"))
-    if mode in ("waiting", "running"):
-        pending = qs.filter(render_pending=True).exclude(
-            render_failure__generation=F("render_generation")
+    if mode == "pending":
+        return pending_renders(qs)
+    if mode == "delayed":
+        return pending_renders(qs).filter(
+            render_pending_since__lte=timezone.now() - RENDER_DELAY
         )
+    if mode in ("waiting", "running"):
+        pending = pending_renders(qs)
         active = running_renders(qs)
         return (
             pending.filter(pk__in=active)
@@ -213,6 +276,8 @@ class EditorialFilter(admin.SimpleListFilter):
         return (
             ("mine", "My writing"),
             ("incomplete", "Research missing evidence"),
+            ("pending", "All pending renders"),
+            ("delayed", "Render pending 10+ minutes"),
             ("waiting", "Awaiting render"),
             ("running", "Rendering"),
             ("failed", "Failed renders"),
@@ -287,6 +352,7 @@ def dashboard(request):
         for label, mode in [
             ("Broken source links", "broken"),
             ("Zotero PDF failures", "pdf"),
+            ("Pending PDF checks", "pending"),
             ("Missing author or date", "details"),
             ("Possible duplicates", "duplicates"),
         ]:
@@ -304,6 +370,14 @@ def dashboard(request):
             ZoteroProposal.objects.filter(source__is_deleted=False).count(),
         )
         if can(request, "sourcefile"):
+            link(
+                "File rights to review",
+                "desk_archive",
+                SourceFile.objects.exclude(file="")
+                .filter(rights_checked_at__isnull=True)
+                .count(),
+                "?show=unchecked",
+            )
             link(
                 "Sharing enabled",
                 "desk_archive",
@@ -339,7 +413,7 @@ def dashboard(request):
                     summary,
                 )
             )
-    return {"links": links, "saved": saved}
+    return {"links": links, "saved": saved, "delays": publication_delays(request)}
 
 
 def screen(request, view, title, **data):
@@ -396,6 +470,7 @@ def renders(request):
         request,
         "renders",
         "Render recovery",
+        delays=publication_delays(request, include_healthy=True),
         rows=Paginator(rows, 25).get_page(request.GET.get("page")),
     )
 
@@ -421,7 +496,12 @@ def display_metadata(value):
 
 
 def proposal_stamp(proposal):
-    return stamp(proposal.source.updated_at, proposal.received, proposal.incoming)
+    return stamp(
+        proposal.source.updated_at,
+        proposal.received,
+        proposal.incoming,
+        proposal.check_pdf,
+    )
 
 
 @transaction.atomic
@@ -440,6 +520,32 @@ def resolve(request):
         if key in request.POST.getlist("take"):
             setattr(source, key, change["remote"])
             accepted.append(key)
+    if (
+        proposal.check_pdf
+        and source.zotero_key
+        and source.zotero_library
+        and not source.files.exists()
+    ):
+        from engine.bibliography.tasks import resume_reviewed_pdf
+
+        source.zotero_pdf_issue = "pending"
+
+        def dispatch_pdf():
+            if not enqueue(
+                request,
+                resume_reviewed_pdf,
+                source.pk,
+                source.zotero_library,
+                source.zotero_key,
+            ):
+                Source.objects.filter(
+                    pk=source.pk,
+                    zotero_library=source.zotero_library,
+                    zotero_key=source.zotero_key,
+                    zotero_pdf_issue="pending",
+                ).update(zotero_pdf_issue="lookup")
+
+        transaction.on_commit(dispatch_pdf)
     source.zotero_raw = proposal.incoming
     source.full_clean()
     source.save()
@@ -529,6 +635,12 @@ def sync(request):
     )
 
 
+def archive_stamp(row):
+    return stamp(
+        row.pk, row.source_id, row.updated_at, row.file.name, row.sha256, row.is_public
+    )
+
+
 @require_http_methods(["GET", "POST"])
 def archive(request):
     if not (can(request, "sourcefile") and can(request, "source")):
@@ -541,14 +653,44 @@ def archive(request):
             raise PermissionDenied
         with transaction.atomic():
             row = get_object_or_404(files.select_for_update(), pk=request.POST["file"])
-            if row.is_public and stamp(
-                row.pk, row.source_id, row.updated_at
-            ) == request.POST.get("token"):
+            valid = archive_stamp(row) == request.POST.get("token")
+            if request.POST.get("decision") == "review" and valid:
+                note = request.POST.get("note", "").strip()
+                if not note or len(note) > 500:
+                    messages.error(
+                        request,
+                        "Record the basis for this decision in 1 to 500 characters.",
+                    )
+                else:
+                    now = timezone.now()
+                    SourceFile.objects.filter(pk=row.pk).update(
+                        rights_checked_at=now,
+                        rights_checked_by=request.user,
+                        rights_note=note,
+                        updated_at=now,
+                    )
+                    admin.site._registry[Source].log_change(
+                        request,
+                        row.source,
+                        f"Reviewed file #{row.pk} · SHA-256 {row.sha256} · sharing {row.is_public}",
+                    )
+                    messages.success(
+                        request, "Rights review recorded. Reader access was unchanged."
+                    )
+            elif (
+                row.is_public
+                and valid
+                and request.POST.get("decision", "revoke") == "revoke"
+            ):
                 from engine.models.source import source_search_vector
                 from engine.render_queue import refresh_source
 
                 SourceFile.objects.filter(pk=row.pk).update(
-                    is_public=False, updated_at=timezone.now()
+                    is_public=False,
+                    rights_checked_at=None,
+                    rights_checked_by=None,
+                    rights_note="",
+                    updated_at=timezone.now(),
                 )
                 Source.all_objects.filter(pk=row.source_id).update(
                     search_vector=source_search_vector()
@@ -563,9 +705,11 @@ def archive(request):
                     request,
                     "File changed. Check the current access before trying again.",
                 )
-        return redirect("admin:desk_archive")
+        return redirect(request.get_full_path())
     mode = request.GET.get("show", "shared")
-    if mode == "shared":
+    if mode == "unchecked":
+        files = files.filter(rights_checked_at__isnull=True)
+    elif mode == "shared":
         files = files.filter(is_public=True)
     elif mode == "legacy":
         files = files.exclude(file__startswith="research/")
@@ -573,14 +717,14 @@ def archive(request):
         files = files.filter(is_public=False)
     cited = Source.objects.cited_publicly().filter(pk=OuterRef("source_id"))
     files = (
-        files.select_related("source")
+        files.select_related("source", "rights_checked_by")
         .annotate(live=Exists(cited))
         .order_by("-updated_at")
     )
     rows = Paginator(files, 25).get_page(request.GET.get("page"))
     for row in rows:
         row.legacy = not row.file.name.startswith("research/")
-        row.token = stamp(row.pk, row.source_id, row.updated_at)
+        row.token = archive_stamp(row)
     return screen(request, "archive", "Research archive", rows=rows, mode=mode)
 
 

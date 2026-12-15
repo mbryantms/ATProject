@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from engine.models import SourceFile
 
@@ -59,8 +60,20 @@ class Command(BaseCommand):
                         f"Digest mismatch for {item.pk}. Original retained."
                     )
             if not SourceFile.objects.filter(
-                pk=item.pk, file=old, sha256=item.sha256, size=item.size
-            ).update(file=name, sha256=digest, size=size):
+                pk=item.pk,
+                file=old,
+                sha256=item.sha256,
+                size=item.size,
+                updated_at=item.updated_at,
+            ).update(
+                file=name,
+                sha256=digest,
+                size=size,
+                rights_checked_at=None,
+                rights_checked_by=None,
+                rights_note="",
+                updated_at=timezone.now(),
+            ):
                 raise CommandError(
                     f"File {item.pk} changed during copy. Inspect the unreferenced copy."
                 )

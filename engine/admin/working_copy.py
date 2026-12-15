@@ -2,10 +2,11 @@
 
 import json
 
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.admin.exceptions import DisallowedModelAdminToField
 from django.contrib.admin.options import TO_FIELD_VAR
 from django.contrib.admin.utils import unquote
+from django.core import signing
 from django.core.exceptions import BadRequest, PermissionDenied
 from django.db import transaction
 from django.db.models import Q
@@ -18,6 +19,7 @@ from django.views.decorators.csrf import csrf_protect
 from engine.models import Page, Post, PostWorkingCopy
 from engine.models.post import DiscardedCopy
 
+from .compare import compare
 from .recovery import RecoveryMixin
 
 
@@ -38,6 +40,46 @@ def form_data(copy):
     for key, values in copy.fields.items():
         data.setlist(key, values)
     return data
+
+
+class CopyEditorFilter(admin.SimpleListFilter):
+    title = "Working-copy editor"
+    parameter_name = "copy_editor"
+
+    def lookups(self, request, model_admin):
+        if not model_admin.has_change_permission(request):
+            return ()
+        copies = model_admin.working_model.objects.filter(
+            **{
+                model_admin.opts.model_name + "__in": model_admin.get_queryset(request)
+                .order_by()
+                .values("pk")
+            }
+        )
+        from django.contrib.auth import get_user_model
+
+        editors = (
+            get_user_model()
+            .objects.filter(pk__in=copies.values("editor"))
+            .order_by("username")
+        )
+        return [
+            ("mine", "My working copies"),
+            ("any", "Any working copy"),
+            *((str(u.pk), u.get_full_name() or u.get_username()) for u in editors),
+        ]
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if not value or not self.lookup_choices:
+            return queryset
+        if value == "any":
+            return queryset.filter(working_copy__isnull=False)
+        if value == "mine":
+            return queryset.filter(working_copy__editor=request.user)
+        if value not in dict(self.lookup_choices):
+            return queryset.none()
+        return queryset.filter(working_copy__editor_id=value)
 
 
 class WorkingCopyMixin(RecoveryMixin):
@@ -131,6 +173,42 @@ class WorkingCopyMixin(RecoveryMixin):
             "desk_original": getattr(post, "status", ""),
         }
         backups = DiscardedCopy.objects.filter(**{self.opts.model_name: post})
+        kind = (
+            request.POST.get("_preview_selection")
+            if writing
+            else request.GET.get("compare")
+        )
+        if (
+            writing
+            and not kind
+            and (
+                "_saveasnew" in request.POST
+                or not {"title", self.body_field}.issubset(request.POST)
+            )
+        ):
+            raise BadRequest("Incomplete editor form")
+        if writing and not kind and request.POST.get("_desk_version") != version:
+            kind = "tab"
+        if kind:
+            if kind == "tab" and writing:
+                source = None
+            elif kind == "private":
+                source = self.recoveries(request, post).first()
+            elif kind == "discarded":
+                source = backups.first()
+            elif kind == "shared":
+                source = copy
+            else:
+                raise BadRequest("Unknown comparison")
+            if source is None and kind != "tab":
+                messages.warning(
+                    request,
+                    "That copy is no longer available. Check the latest version.",
+                )
+                return self.editor_redirect(request, request.path)
+            return compare(
+                self, request, post, copy, version, conflict, source, kind, context
+            )
         if conflict:
             context["copy_export"] = json.dumps(
                 copy.fields, ensure_ascii=False, indent=2
@@ -151,17 +229,7 @@ class WorkingCopyMixin(RecoveryMixin):
                     context["backup_resumed"] = True
                 context["backup_current"] = backup.base == live_version(post)
         if writing:
-            if "_saveasnew" in request.POST or not {
-                "title",
-                self.body_field,
-            }.issubset(request.POST):
-                raise BadRequest("Incomplete editor form")
-            if request.POST.get("_desk_version") != version:
-                # Preserve submitted values in a bound form and keep the stale
-                # token. Resubmission must never bypass the conflict.
-                request.desk_stale = True
-                context["desk_version"] = request.POST.get("_desk_version", "")
-            elif protected:
+            if protected:
                 if request.POST.get("_discard_copy") == "1" and copy:
                     DiscardedCopy.objects.update_or_create(
                         **{self.opts.model_name: post},
@@ -174,14 +242,54 @@ class WorkingCopyMixin(RecoveryMixin):
                         "Working copy discarded. The saved version is unchanged. The latest discarded copy is available in recovery.",
                     )
                     return self.editor_redirect(request, request.path)
+                if (
+                    conflict
+                    and "_rebase" in request.POST
+                    and "_apply_post" not in request.POST
+                ):
+                    try:
+                        reviewed = signing.loads(
+                            request.POST["_rebase"], salt="studio.rebase"
+                        )
+                    except signing.BadSignature as exc:
+                        raise BadRequest("Invalid comparison") from exc
+                    if reviewed != [
+                        self.opts.model_name,
+                        str(post.pk),
+                        str(request.user.pk),
+                        version,
+                    ]:
+                        raise BadRequest("Comparison no longer current")
+                    DiscardedCopy.objects.update_or_create(
+                        **{self.opts.model_name: post},
+                        defaults={"base": copy.base, "fields": copy.fields},
+                    )
+                    self.log_change(
+                        request,
+                        post,
+                        "Reconciled the working copy with the latest saved version.",
+                    )
+                    return self.save_working_copy(request, post)
                 if conflict:
-                    request.desk_stale = True
+                    return compare(
+                        self,
+                        request,
+                        post,
+                        copy,
+                        version,
+                        conflict,
+                        None,
+                        "tab",
+                        context,
+                    )
                 elif "_apply_post" not in request.POST:
                     return self.save_working_copy(request, post)
                 else:
                     request.desk_apply = True
         elif copy:
             request.desk_values = form_data(copy)
+        if copy and not writing:
+            context["previous_discard"] = backups.exists()
         context.update(self.recovery_context(request, post, version))
         return super().change_view(request, object_id, form_url, context)
 
@@ -243,15 +351,6 @@ class WorkingCopyMixin(RecoveryMixin):
                     else:
                         kwargs["data"] = values
                 super().__init__(*args, **kwargs)
-
-            def clean(self):
-                data = super().clean()
-                if getattr(request, "desk_stale", False):
-                    self.add_error(
-                        None,
-                        "Another editor changed the saved version or working copy. Copy your edits before reloading. Nothing was overwritten.",
-                    )
-                return data
 
         return WorkingForm
 

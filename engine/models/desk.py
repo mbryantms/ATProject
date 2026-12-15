@@ -62,6 +62,7 @@ class ZoteroProposal(models.Model):
         "Source", on_delete=models.CASCADE, related_name="proposal"
     )
     incoming = models.JSONField()
+    check_pdf = models.BooleanField(default=False, db_default=False)
     received = models.DateTimeField(auto_now=True)
 
 

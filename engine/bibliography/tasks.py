@@ -278,3 +278,40 @@ def resync_zotero_sources(self, source_ids):
                 stats["errors"] += 1
                 logger.exception("Zotero re-import failed for source %s", source.pk)
         return {"success": not stats["errors"], **stats}
+
+
+@shared_task(soft_time_limit=180, time_limit=210)
+def resume_reviewed_pdf(source_id, library, key):
+    """Check only the attachment. Keep the editor's metadata decisions intact."""
+    from engine.bibliography.zotero_sync import (
+        _download_attachments,
+        get_zotero_client,
+        track_sync,
+    )
+    from engine.models import SiteSettings, Source
+
+    with track_sync("Reviewed PDF") as stats:
+        source = Source.objects.filter(
+            pk=source_id,
+            zotero_library=library,
+            zotero_key=key,
+            zotero_pdf_issue="pending",
+        ).first()
+        if not source:
+            return
+        config = SiteSettings.objects.get(pk=1)
+        try:
+            if not library or config.library_scope != library or not key:
+                raise ValueError("Library changed")
+            zot = get_zotero_client(config)
+            _download_attachments(zot, source, stats)
+        except Exception:
+            Source.objects.filter(
+                pk=source_id,
+                zotero_pdf_issue="pending",
+                zotero_library=library,
+                zotero_key=key,
+            ).update(zotero_pdf_issue="lookup")
+            stats["errors"] = 1
+            stats["attachments_lookup_failed"] = 1
+            logger.warning("Reviewed PDF check failed for source %s", source_id)

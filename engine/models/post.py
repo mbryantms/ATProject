@@ -176,6 +176,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     content_markdown = models.TextField(help_text="Author in markdown only.")
 
     render_generation = models.PositiveBigIntegerField(default=0, editable=False)
+    render_pending_since = models.DateTimeField(null=True, editable=False)
     render_pending = models.BooleanField(default=False, editable=False, db_index=True)
     abstract_html = models.TextField(blank=True, editable=False)
     correction = models.TextField(
@@ -432,6 +433,7 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
                     "last_view_batch",
                     "render_generation",
                     "render_pending",
+                    "render_pending_since",
                     "abstract_html",
                     "search_vector",
                     "content_html_cached",

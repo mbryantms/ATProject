@@ -26,7 +26,7 @@ from .post import (
     OwnedInlineFormSet,
     PostAdmin,
 )
-from .working_copy import WorkingCopyMixin
+from .working_copy import CopyEditorFilter, WorkingCopyMixin
 
 
 class PageAssetInline(ContentAssetInline):
@@ -134,7 +134,7 @@ class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
         }
 
     list_display = ("slug", "title", "page_status", "last_edit")
-    list_filter = ["is_active", "show_toc", "first_line_caps"]
+    list_filter = [CopyEditorFilter, "is_active", "show_toc", "first_line_caps"]
     search_fields = ["slug", "title", "content"]
     readonly_fields = [
         "markdown_cheatsheet",

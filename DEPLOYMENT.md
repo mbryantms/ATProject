@@ -229,7 +229,7 @@ For a separate pre-deploy command, run `python manage.py migrate --noinput`
 once and set `MIGRATE_ON_START=0` on web. Never make both paths responsible.
 Worker and beat must use their explicit Celery start commands.
 
-### Studio release checklist (0051 through 0054)
+### Studio release checklist (0051 through 0059)
 
 1. Verify a recoverable database backup and the previous image. Pause editorial
    writes, scheduled publication, imports and cleanup. Drain active jobs.
@@ -239,23 +239,57 @@ Worker and beat must use their explicit Celery start commands.
    `python manage.py check --deploy --fail-level WARNING` against the intended
    configuration. Inspect `python manage.py migrate --plan` before the single
    migration run. Use a direct PostgreSQL connection for migrations.
-3. Apply working copies (0051), recovery (0052), the concurrent source index
+3. Check `python manage.py showmigrations engine`. Apply only pending migrations.
+   For a fresh database run the full `python manage.py migrate --noinput`
+   rather than targeting only the engine app. The older 0033 schedule seed
+   expects a Celery Beat timezone column added after Beat's initial migration.
+   Before 0057, confirm the configured library type and ID against all linked
+   items, including retired sources. That migration assigns this library to
+   every existing Zotero key. With no configured library, old keys stay
+   unassigned. Reconcile uncertain or mixed provenance before migration.
+   Do not switch the production library to exercise the workflow.
+
+   Apply working copies (0051), recovery (0052), the concurrent source index
    (0053) and editorial operations (0054) in order. Run 0053 outside any
    enclosing transaction. Verify `python manage.py migrate --check` and
    `SELECT indisvalid, indisready FROM pg_index WHERE indexrelid = 'source_vector_gin'::regclass`.
    Both flags must be true. If interrupted, stop the rollout and inspect the
    index and migration record. Reconcile any invalid index before retrying.
+   Continue with editorial safeguards (0055), PDF issue tracking (0056),
+   library identity (0057), worker status access (0058) and the Studio
+   follow-up (0059). The latter records review state and starts the timer
+   for already pending renders at migration time. Old rights decisions are
+   left unverified, and existing Zotero proposals will not request files.
+   Preserve current roles. Check existing operators for the
+   `engine.view_operations` permission before relying on the diagnostics view.
+
 4. Start the updated worker, web and a single beat instance. Confirm
    `celery -A ATProject inspect ping` and `celery -A ATProject inspect registered`
    show a responsive worker with publishing, rendering, media cleanup and
    bibliography jobs. Check `/ready/`, the editor, a preview with a citation,
    and hashed Studio assets. Re-enable writes and scheduled work only when
    all services are on the same release. Use disposable data for tests of
-   publish, PDF sharing and revocation.
+   publish, PDF sharing and revocation. Verify worker registration of
+   `engine.bibliography.tasks.resume_reviewed_pdf` before resolving conflicts.
+   Test private uploads only in a disposable archive. Check pending renders,
+   overdue publication, comparison previews and the rights queue.
+   Run `python manage.py refresh_withheld_media` for an inventory. After
+   review, `--apply` queues affected renders and refreshes pages. Monitor
+   Render recovery. Previous public URLs are unaffected. Inventory historical
+   storage with `python manage.py move_research_files` before any file move.
+   Review the original URL, rights and separate copies for each file.
 5. The default file scheduler has no media purge. Before enabling a separate
    schedule, run `python manage.py cleanup_assets --unused-assets --dry-run --days 30`.
    CLI and scheduled cleanup default to 30 days in trash and leave stored
    files in place. Deleting stored files cannot be undone by rolling back code.
+
+**Rolling back 0059.** Pause edits, sync and scheduling. Drain PDF checks
+while the compatible worker is still running. Keep a verified database backup.
+The new required columns have database defaults for compatibility during
+rollout. An older build cannot invalidate rights reviews or resume pending
+checks. Keep edits and imports paused until a compatible build is active. Rehearse any database
+rollback on an isolated restore and retain review notes and pending checks
+before reversing the migration. Reversal removes that information.
 
 **Recovery.** For an editor UI issue, try `?studio=0` on the post form.
 For a release failure, pause writes and beat, drain jobs, then roll back

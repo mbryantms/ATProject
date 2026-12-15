@@ -16,6 +16,7 @@ from engine.models import (
     Asset,
     AssetMetadata,
     AssetRendition,
+    AssetTag,
     Page,
     PageWorkingCopy,
     Post,
@@ -128,6 +129,8 @@ class AdminBrowserTests(StaticLiveServerTestCase):
                 for width in (400, 2400)
             ]
         )
+        asset.asset_tags.add(AssetTag.objects.create(name="Archives"))
+        AssetTag.objects.create(name="Illustrations")
         self.client.force_login(user)
         try:
             subprocess.run(
@@ -139,6 +142,9 @@ class AdminBrowserTests(StaticLiveServerTestCase):
                     **os.environ,
                     "ADMIN_TEST_URL": self.live_server_url
                     + reverse("admin:engine_post_change", args=[post.pk]),
+                    "ADMIN_TEST_ASSET": reverse(
+                        "admin:engine_asset_change", args=[asset.pk]
+                    ),
                     "ADMIN_TEST_PAGE": reverse(
                         "admin:engine_page_change", args=[page.pk]
                     ),

@@ -74,14 +74,16 @@ def review_sources(active, mode):
         return active.filter(pk__in=duplicate_candidates(active).values("pk"))
     if mode == "broken":
         return active.filter(url_status=UrlStatus.BROKEN)
-    if mode == "pdf":
+    if mode in ("pdf", "pending", "unavailable"):
         settings_row = SiteSettings.objects.filter(pk=1).first()
         if not settings_row:
             return active.none()
         active = active.filter(zotero_library=settings_row.library_scope)
         return (
             active.exclude(zotero_key="")
-            .exclude(zotero_pdf_issue="")
+            .filter(
+                zotero_pdf_issue__in=["transfer", "lookup"] if mode == "pdf" else [mode]
+            )
             .filter(files__isnull=True)
         )
     if mode == "conflicts":
@@ -93,6 +95,12 @@ def review_sources(active, mode):
     raise ValueError("Unrecognized review filter")
 
 
+def can_review_files(request):
+    return request.user.has_perm("engine.view_sourcefile") or request.user.has_perm(
+        "engine.change_sourcefile"
+    )
+
+
 class ReviewFilter(admin.SimpleListFilter):
     title = "Research review"
     parameter_name = "review"
@@ -102,12 +110,21 @@ class ReviewFilter(admin.SimpleListFilter):
             ("duplicates", "Possible duplicates"),
             ("conflicts", "Zotero conflicts"),
             ("pdf", "Zotero PDF failures"),
+            ("pending", "PDF check pending"),
+            ("unavailable", "No PDF available"),
             ("broken", "Broken links"),
             ("details", "Missing author or date"),
             ("due", "URL check due · 7 days"),
             ("links", "Broken or redirected"),
-            ("waiting", "Sharing allowed without a live citation"),
-            ("legacy", "Legacy file location"),
+            *(
+                [
+                    ("waiting", "Sharing allowed without a live citation"),
+                    ("legacy", "Legacy file location"),
+                    ("unchecked", "File rights to review"),
+                ]
+                if can_review_files(request)
+                else []
+            ),
         )
 
     def queryset(self, request, queryset):
@@ -116,7 +133,15 @@ class ReviewFilter(admin.SimpleListFilter):
         mode = self.value()
         if not mode:
             return queryset
-        if mode in ("duplicates", "broken", "details", "conflicts", "pdf"):
+        if mode in (
+            "duplicates",
+            "broken",
+            "details",
+            "conflicts",
+            "pdf",
+            "pending",
+            "unavailable",
+        ):
             return review_sources(queryset, mode)
         if mode == "due":
             return queryset.exclude(url="").filter(
@@ -126,8 +151,14 @@ class ReviewFilter(admin.SimpleListFilter):
             return queryset.filter(
                 url_status__in=[UrlStatus.BROKEN, UrlStatus.REDIRECT]
             )
-        if mode in ("waiting", "legacy"):
+        if mode in ("waiting", "legacy", "unchecked"):
+            if not can_review_files(request):
+                return queryset.none()
             files = SourceFile.objects.filter(source_id=OuterRef("pk")).exclude(file="")
+            if mode == "unchecked":
+                return queryset.filter(
+                    Exists(files.filter(rights_checked_at__isnull=True))
+                )
             if mode == "waiting":
                 return queryset.filter(Exists(files.filter(is_public=True))).exclude(
                     pk__in=Source.objects.cited_publicly()
@@ -489,18 +520,25 @@ class SourceAdmin(MergePermission, SoftDeleteAdminMixin, admin.ModelAdmin):
     )
 
     def get_queryset(self, request):
-        return (
-            super()
-            .get_queryset(request)
-            .annotate(
-                _cited_count=Count(
-                    "post_citations",
-                    filter=Q(post_citations__post__is_deleted=False),
-                    distinct=True,
+        qs = super().get_queryset(request)
+        if can_review_files(request):
+            files = SourceFile.objects.filter(source_id=OuterRef("pk")).exclude(file="")
+            qs = qs.annotate(
+                _approved=Exists(files.filter(is_public=True)),
+                _unchecked=Exists(files.filter(rights_checked_at__isnull=True)),
+                _legacy=Exists(files.exclude(file__startswith="research/")),
+                _live_access=Exists(
+                    Source.objects.cited_publicly().filter(pk=OuterRef("pk"))
                 ),
-                _conflict=Q(proposal__isnull=False),
-                _archived=Exists(SourceFile.objects.filter(source_id=OuterRef("pk"))),
             )
+        return qs.annotate(
+            _cited_count=Count(
+                "post_citations",
+                filter=Q(post_citations__post__is_deleted=False),
+                distinct=True,
+            ),
+            _conflict=Q(proposal__isnull=False),
+            _archived=Exists(SourceFile.objects.filter(source_id=OuterRef("pk"))),
         )
 
     # -- Custom display methods --
@@ -606,10 +644,33 @@ class SourceAdmin(MergePermission, SoftDeleteAdminMixin, admin.ModelAdmin):
         if obj.is_deleted:
             return format_html("{} · In trash", title)
         flags = []
+        if hasattr(obj, "_approved") and obj._archived:
+            if obj._approved:
+                flags.append(
+                    mk_pill(
+                        "Reader access"
+                        if obj._live_access
+                        else "Approved · awaiting citation",
+                        "success" if obj._live_access else "warn",
+                    )
+                )
+            else:
+                flags.append(mk_pill("Sharing off", "muted"))
+            if obj._legacy:
+                flags.append(mk_pill("Legacy file", "warn"))
+            if obj._unchecked:
+                flags.append(mk_pill("Review rights", "warn"))
         if obj._conflict:
             flags.append(mk_pill("Zotero conflict", "warn"))
         if obj.zotero_key and obj.zotero_pdf_issue and not obj._archived:
-            flags.append(mk_pill(obj.get_zotero_pdf_issue_display(), "warn"))
+            flags.append(
+                mk_pill(
+                    obj.get_zotero_pdf_issue_display(),
+                    "warn"
+                    if obj.zotero_pdf_issue in ("lookup", "transfer")
+                    else "muted",
+                )
+            )
         if flags:
             return format_html(
                 '{}<span class="list-detail">{}</span>',

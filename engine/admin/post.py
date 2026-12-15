@@ -48,7 +48,7 @@ from . import research
 from .display import admin_change_link
 from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin, TrashFilter
 from .operations import EditorialFilter
-from .working_copy import WorkingCopyMixin, live_version
+from .working_copy import CopyEditorFilter, WorkingCopyMixin, live_version
 
 logger = logging.getLogger(__name__)
 
@@ -886,6 +886,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         TrashFilter,
         EditorialFilter,
         ScheduleFilter,
+        CopyEditorFilter,
         "render_pending",
         "research_review",
         "status",
@@ -2227,7 +2228,13 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         if obj._failed:
             labels.append("Render failed")
         elif obj.render_pending:
-            labels.append("Render pending")
+            from django.utils.timesince import timesince
+
+            labels.append(
+                "Render pending · " + timesince(obj.render_pending_since)
+                if obj.render_pending_since
+                else "Render pending"
+            )
         if obj.is_featured:
             labels.append("Featured")
         if obj.is_pinned:
