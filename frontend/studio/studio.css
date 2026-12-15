@@ -268,15 +268,15 @@
   margin: 0;
 }
 :is(#studio-root, .su-choice) [data-slot='switch'] {
-  height: 19px;
-  width: 32px;
+  height: 24px;
+  width: 37px;
   padding: 0;
   border: 1px solid transparent;
 }
 :is(#studio-root, .su-choice) [data-slot='switch-thumb'] {
-  height: 15px;
-  width: 15px;
-  margin-inline: 1px;
+  height: 18px;
+  width: 18px;
+  margin-inline: 2px;
   display: block;
 }
 :is(#studio-root, .su-choice)

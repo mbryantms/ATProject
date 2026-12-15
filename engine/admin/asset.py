@@ -2237,7 +2237,7 @@ class AssetCollectionAdmin(admin.ModelAdmin):
         "asset_count_display",
         "updated_at",
     )
-    list_filter = ("is_public", "user", "created_at")
+    list_filter = ("user", "created_at")
     search_fields = ("name", "description")
     autocomplete_fields = ["user", "cover_asset", "assets"]
     readonly_fields = ("created_at", "updated_at", "asset_count_display")
@@ -2268,7 +2268,7 @@ class AssetCollectionAdmin(admin.ModelAdmin):
                 "fields": (
                     ("name",),
                     ("description",),
-                    ("user", "is_public"),
+                    ("user",),
                     ("cover_asset",),
                 ),
                 "classes": [],
@@ -2278,7 +2278,7 @@ class AssetCollectionAdmin(admin.ModelAdmin):
             "Assets",
             {
                 "fields": (("asset_count_display",), ("assets",)),
-                "description": "Add assets to this collection",
+                "description": "Collections organize files in Studio. They have no public page and do not restrict direct file URLs. Store restricted documents in the private research archive.",
             },
         ),
         (
@@ -2293,7 +2293,6 @@ class AssetCollectionAdmin(admin.ModelAdmin):
     @admin.display(description="Collection", ordering="name")
     def collection_name_with_cover(self, obj):
         """Display collection with cover image."""
-        visibility = "Public" if obj.is_public else "Private"
         if (
             obj.cover_asset
             and obj.cover_asset.asset_type == "image"
@@ -2303,23 +2302,11 @@ class AssetCollectionAdmin(admin.ModelAdmin):
             return format_html(
                 '<div class="mk-asset-row">'
                 '<img src="{}" class="mk-asset-row__thumb" alt="" />'
-                '<div><div class="mk-asset-row__title">{}</div>'
-                '<div class="mk-asset-row__meta">{}</div></div></div>',
+                '<div class="mk-asset-row__title">{}</div></div>',
                 obj.cover_asset.list_previews[0].url,
                 obj.name,
-                visibility,
             )
-
-        icon = "🌍" if obj.is_public else "🔒"
-        return format_html(
-            '<div class="mk-asset-row">'
-            '<div class="mk-asset-row__thumb mk-asset-row__thumb--placeholder">{}</div>'
-            '<div><div class="mk-asset-row__title">{}</div>'
-            '<div class="mk-asset-row__meta">{}</div></div></div>',
-            icon,
-            obj.name,
-            visibility,
-        )
+        return obj.name
 
     @admin.display(description="Assets", ordering="_asset_count")
     def asset_count_display(self, obj):

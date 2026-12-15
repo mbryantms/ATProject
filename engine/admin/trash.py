@@ -65,7 +65,13 @@ def apply_record(item, restore):
     elif isinstance(item, Asset) and restore:
         fields["status"] = Asset.Status.ARCHIVED
     elif isinstance(item, Source) and restore:
-        item.files.filter(is_public=True).update(is_public=False, updated_at=now)
+        item.files.filter(is_public=True).update(
+            is_public=False,
+            rights_checked_at=None,
+            rights_checked_by=None,
+            rights_note="",
+            updated_at=now,
+        )
     type(item).all_objects.filter(pk=item.pk).update(**fields)
     if isinstance(item, Post):
         if restore:

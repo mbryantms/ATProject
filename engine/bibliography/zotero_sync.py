@@ -182,7 +182,12 @@ def _sync_library(
     for item in items:
         try:
             source = _process_zotero_item(
-                item, existing_keys, stats, dry_run, settings.library_scope
+                item,
+                existing_keys,
+                stats,
+                dry_run,
+                settings.library_scope,
+                download_attachments,
             )
 
             # Download PDF attachments for this source
@@ -223,6 +228,7 @@ def _process_zotero_item(
     stats: dict,
     dry_run: bool,
     library: str,
+    check_pdf: bool = True,
 ):
     """
     Process a single Zotero CSL-JSON item into a Source record.
@@ -253,7 +259,7 @@ def _process_zotero_item(
             stats["updated"] += 1
             return None
 
-        return import_existing(existing, csl_item, stats)
+        return import_existing(existing, csl_item, stats, check_pdf=check_pdf)
     else:
         # Create new source
         if dry_run:
@@ -327,7 +333,7 @@ def incoming_changes(source, incoming):
 
 
 @transaction.atomic
-def import_existing(source, incoming, stats):
+def import_existing(source, incoming, stats, *, check_pdf=True):
     from engine.models import Source, ZoteroProposal
 
     current = (
@@ -345,7 +351,11 @@ def import_existing(source, incoming, stats):
     changes = list(incoming_changes(current, incoming))
     if any(c["conflict"] for c in changes):
         ZoteroProposal.objects.update_or_create(
-            source=current, defaults={"incoming": incoming}
+            source=current,
+            defaults={
+                "incoming": incoming,
+                "check_pdf": check_pdf and not current.files.exists(),
+            },
         )
         stats["conflicts"] = stats.get("conflicts", 0) + 1
         return None
@@ -471,7 +481,7 @@ def _download_attachments(zot, source, stats: dict) -> None:
             failed("transfer")
         return  # Only try the first PDF, so retries never substitute another file.
 
-    set_issue("")
+    set_issue("unavailable")
     count("attachments_unavailable")
 
 

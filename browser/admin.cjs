@@ -302,6 +302,17 @@ async function check(browser) {
     await p.waitForSelector('#studio-navigation button');
   };
   if (process.env.ADMIN_TEST_PAGE) {
+    await open(process.env.ADMIN_TEST_PAGE + '?compare=shared');
+    const choose = p.locator('input[name="_take"][value="content"]');
+    await choose.press('Space');
+    assert.ok(await choose.isChecked());
+    await p.getByRole('button', { name: 'Review in editor' }).press('Enter');
+    await p.locator('.desk-stage[data-preview]').waitFor();
+    assert.equal(await p.inputValue('#id_title'), 'About');
+    assert.equal(await p.inputValue('#id_content'), 'Draft content');
+    assert.ok(
+      await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    );
     await open(process.env.ADMIN_TEST_PAGE);
     await p.waitForSelector('.st-tools');
     assert.equal(await p.locator('[data-confirm-discard]').count(), 1);
@@ -529,6 +540,80 @@ async function check(browser) {
     'unsaved',
   );
   await p.click('#markdown-preview-close');
+  // Django creates dual lists on window load. An equal foreground and
+  // background can look like an empty header even to automated scanners.
+  if (process.env.ADMIN_TEST_ASSET) {
+    await open(process.env.ADMIN_TEST_ASSET);
+    await p.getByRole('tab', { name: 'Organize' }).click();
+    const pickerTags = p.locator('.field-asset_tags .selector');
+    await pickerTags.waitFor();
+    const filter = pickerTags.locator('#id_asset_tags_selected_input');
+    const warning = pickerTags.locator('.list-footer-display');
+    const dirty = p.locator('.su-record-actions [role=status]');
+    await pickerTags
+      .locator('.selector-chosen select')
+      .selectOption({ label: 'Archives' });
+    await filter.pressSequentially('zzz');
+    await warning.waitFor();
+    for (const [mode, scheme, width] of [
+      ['light', 'dark', 1280],
+      ['dark', 'light', 1280],
+      ['auto', 'dark', 390],
+      ['auto', 'light', 320],
+    ]) {
+      await p.setViewportSize({ width, height: 900 });
+      await p.emulateMedia({ colorScheme: scheme });
+      await p.evaluate(
+        (theme) => (document.documentElement.dataset.theme = theme),
+        mode,
+      );
+      const ratios = await pickerTags.evaluate((el) => {
+        const luminance = (color) => {
+          const [r, g, b] = color.match(/\d+/g).map((value) => {
+            const v = Number(value) / 255;
+            return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const result = [];
+        for (const box of el.querySelectorAll(
+          '.selector-available-title,.selector-chosen-title,.list-footer-display',
+        )) {
+          const bg = luminance(getComputedStyle(box).backgroundColor);
+          for (const child of box.querySelectorAll('label,.helptext,span')) {
+            const fg = luminance(getComputedStyle(child).color);
+            result.push((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05));
+          }
+        }
+        return result;
+      });
+      assert.equal(ratios.length, 6);
+      assert.ok(
+        Math.min(...ratios) >= 4.5,
+        mode + ' ' + scheme + ' contrast ' + ratios,
+      );
+      assert.ok(
+        await p.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      );
+    }
+    await warning.press('Enter');
+    assert.equal(await filter.inputValue(), '');
+    assert.equal(await dirty.count(), 0);
+    await pickerTags.locator('.selector-chooseall').click();
+    await dirty.waitFor();
+    const chosen = pickerTags.locator('.selector-chosen select');
+    assert.equal(await chosen.locator('option').count(), 2);
+    await chosen.selectOption({ label: 'Illustrations' });
+    await pickerTags.locator('.selector-remove').click();
+    assert.equal(await chosen.locator('option').count(), 1);
+    await pickerTags
+      .locator('.selector-available select')
+      .selectOption({ label: 'Illustrations' });
+    await pickerTags.locator('.selector-add').click();
+    assert.equal(await chosen.locator('option').count(), 2);
+  }
   assert.deepEqual(errors, []);
 }
 (async () => {

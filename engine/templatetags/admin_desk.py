@@ -90,7 +90,9 @@ def writing_queue(context):
         "running": running,
         "copies": qs.filter(has_copy=True)
         .order_by("-working_copy__updated_at")
-        .values("pk", "title", "working_copy__updated_at")[:5]
+        .values(
+            "pk", "title", "working_copy__updated_at", "working_copy__editor__username"
+        )[:5]
         if posts.has_change_permission(request)
         else [],
         "recent": qs.annotate(render_failed=F("_failed"))

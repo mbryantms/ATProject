@@ -35,7 +35,7 @@ The existing `is_deleted__exact=1` and `is_deleted__exact=0` links still work. A
 | Categories        | Name, slug, parent, current post count and last update. Follow the count to inspect posts.                                                                                                              |
 | Assets            | Title, bounded preview, type, dimensions or duration and known size. Scan for missing alt text, credit or license. Check status, folder, attachment count and copy the reference. Filter by collection. |
 | Asset folders     | Folder hierarchy, owner, current asset count and creation date.                                                                                                                                         |
-| Asset collections | Collection name and visibility together, owner, current asset count and last update. A single visibility label replaces the duplicate public checkbox.                                                  |
+| Asset collections | Name, optional cover, owner, asset count and last update. Collections organize staff work and do not change file access. |
 | Asset tags        | Name with color indicator, slug and current asset count. The separate color sample repeated the tag indicator.                                                                                          |
 | Asset metadata    | Keep the compact summary, capture and update dates, and direct asset link. Trashed originals are identified.                                                                                            |
 | Asset renditions  | Keep dimensions, format, quality, preset, size, processing status and original asset link. Trashed originals are identified.                                                                            |
@@ -64,5 +64,5 @@ The existing `is_deleted__exact=1` and `is_deleted__exact=0` links still work. A
 ## Review after real use
 
 - If editors routinely sort by statistics, add a separate performance view with a defined reporting period and verified counters.
-- If several editors regularly hand off work, consider a filter by working-copy editor. Keep the credited author separate.
-- If staff routinely manage sharing rights from Sources, consider a permission-aware file summary. A single “Public” flag would hide the distinction between approval and live reader access.
+- Use **Working-copy editor** on Posts and Pages to filter by the last person to save a shared draft. The byline and My writing are independent.
+- Staff with file access can see sharing approval, live reader access, legacy location and outstanding rights reviews in Sources. Review individual files in Research archive.

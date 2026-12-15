@@ -184,6 +184,8 @@ def active_tasks_for_asset(asset):
 
 
 def celery_status_view(request: HttpRequest):
+    from .operations import publication_delays
+
     if not can_inspect(request.user):
         raise PermissionDenied
     if request.GET.get("refresh"):
@@ -197,6 +199,7 @@ def celery_status_view(request: HttpRequest):
         **admin.site.each_context(request),
         **diagnostics(),
         "title": "Worker status",
+        "delays": publication_delays(request, include_healthy=True),
         "now": now(),
         "workers": _collect_worker_stats(stats),
         "active_tasks": _worker_tasks(active),

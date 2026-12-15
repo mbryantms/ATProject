@@ -479,6 +479,7 @@ def update_post_derived_content(self, post_id: int):
                 content_html_cached=html,
                 abstract_html=abstract,
                 render_pending=False,
+                render_pending_since=None,
             )
             if not updated:
                 return {"success": False, "superseded": True}

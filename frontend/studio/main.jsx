@@ -21,9 +21,8 @@ for (const link of document.querySelectorAll(
 )) {
   link.textContent = 'Move to trash';
 }
-// Django creates the two permission selectors at load time. Give the search
-// inputs their own names instead of putting aria-label on a generic icon.
-function labelPermissionFilters() {
+// Django builds dual lists for asset tags, groups and permissions on load.
+function enhanceSelectors() {
   for (const icon of document.querySelectorAll(
     '.selector .search-label-icon[aria-label]',
   )) {
@@ -33,10 +32,20 @@ function labelPermissionFilters() {
     icon.removeAttribute('aria-label');
     icon.setAttribute('aria-hidden', 'true');
   }
+  for (const footer of document.querySelectorAll('.selector div.list-footer-display')) {
+    footer.setAttribute('role', 'button');
+    footer.tabIndex = 0;
+    footer.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      footer.click();
+      footer.closest('.selector-chosen').querySelector('input')?.focus();
+    });
+  }
 }
-if (document.readyState === 'complete') labelPermissionFilters();
+if (document.readyState === 'complete') enhanceSelectors();
 else
-  window.addEventListener('load', () => requestAnimationFrame(labelPermissionFilters), {
+  window.addEventListener('load', () => requestAnimationFrame(enhanceSelectors), {
     once: true,
   });
 

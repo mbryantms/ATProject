@@ -1,11 +1,20 @@
 {% extends "admin/base_site.html" %}
 {% block content %}<div class="ops"><section>
-<div class="op-tools"><a href="?show=shared">Sharing enabled</a><a href="?show=private">Private</a><a href="?show=legacy">Legacy files</a><a href="?show=all">All files</a></div>
-<h2>{{ mode|capfirst }} · {{ rows.paginator.count }}</h2>
-<p>Reader access requires sharing and a public citation. Open a source to review rights, preview a file or enable access. Legacy storage requires a separate access check.</p>
+<div class="op-tools"><a href="?show=shared">Sharing enabled</a><a href="?show=private">Sharing off</a><a href="?show=legacy">Legacy files</a><a href="?show=unchecked">Needs rights review</a><a href="?show=all">All files</a></div>
+<h2>{% if mode == "private" %}Sharing off{% elif mode == "unchecked" %}Needs rights review{% else %}{{ mode|capfirst }}{% endif %} · {{ rows.paginator.count }}</h2>
+<p>Reader access requires sharing and a public citation. Open a source to review rights, preview a file or enable access. Check the exact document, license and any earlier public URL. Recording a review does not grant permission, change sharing or remove legacy copies. Revoke sharing if the evidence is unclear.</p>
 {% for row in rows %}<div class="op-line"><a href="{% url 'admin:engine_source_change' row.source_id %}">{{ row }}</a>
-<span>{{ row.size|filesizeformat }} · {% if row.legacy %}Legacy · {% endif %}{% if not row.is_public %}Private{% elif row.live %}Reader access{% else %}Waiting for public citation{% endif %}</span>
-{% if row.is_public and perms.engine.change_sourcefile and perms.engine.change_source %}<form method="post">{% csrf_token %}
-<input type="hidden" name="file" value="{{ row.pk }}"><input type="hidden" name="token" value="{{ row.token }}"><button>Revoke sharing</button></form>{% endif %}</div>
+<span>{{ row.size|filesizeformat }} · {% if row.legacy %}Legacy · {% endif %}{% if not row.is_public %}Sharing off{% elif row.live %}Reader access{% else %}Waiting for public citation{% endif %}</span>
+{% if row.rights_checked_at %}<span>Reviewed {{ row.rights_checked_at|date:"M j, Y" }} · {{ row.rights_checked_by|default:"Former editor" }} · {{ row.rights_note }}</span>{% else %}<span>Rights not yet reviewed here</span>{% endif %}
+{% if perms.engine.change_sourcefile and perms.engine.change_source %}
+<details class="desk-rights"><summary>Record review</summary>
+<form method="post" class="desk-rights-note">{% csrf_token %}
+<input type="hidden" name="file" value="{{ row.pk }}"><input type="hidden" name="token" value="{{ row.token }}">
+<label>Internal rights note for {{ row.source.citation_key }}
+<textarea name="note" required maxlength="500" rows="3" placeholder="License, permission record or reason to keep private"></textarea></label>
+<button name="decision" value="review">Record without changing access</button>
+</form></details>
+{% if row.is_public %}<form method="post">{% csrf_token %}
+<input type="hidden" name="file" value="{{ row.pk }}"><input type="hidden" name="token" value="{{ row.token }}"><button name="decision" value="revoke">Revoke sharing</button></form>{% endif %}{% endif %}</div>
 {% empty %}<p>No matching archive files.</p>{% endfor %}</section>
 {% include "admin/operations/pager.html" %}</div>{% endblock %}

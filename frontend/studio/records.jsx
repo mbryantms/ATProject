@@ -164,7 +164,8 @@ const help = {
   category: 'Choose a clear name and a stable address for this collection.',
   tagalias: 'Map an alternate spelling to the existing tag.',
   group: 'Members inherit the permissions you select here.',
-  assetcollection: 'Choose a cover and select the files that belong together.',
+  assetcollection:
+    'Group files for staff use. Collections have no public page. Direct asset URLs still work.',
   assetfolder: 'Choose a parent folder to organize related media.',
   taskresult: 'Review the task parameters and result when investigating a failed job.',
 };
@@ -205,7 +206,7 @@ function Record({ form, parts, buttons }) {
     let changed = false;
     let submission;
     const edit = (e) => {
-      if (e.target.closest?.('.selector-filter,[role=dialog]')) return;
+      if (e.target.closest?.('.selector,[role=dialog]')) return;
       if (
         e.target.name ||
         e.target.closest?.('.desk-csl,.inline-group') ||
@@ -216,6 +217,32 @@ function Record({ form, parts, buttons }) {
         mark(true);
       }
     };
+    // Highlighting an option fires change but doesn't edit membership.
+    // Moving items (including Choose all and popup additions) rebuilds
+    // Django's chosen list without firing change. Include filtered-out values.
+    const watchChosen = () => {
+      for (const field of form.querySelectorAll('.selector-chosen select')) {
+        const members = () =>
+          JSON.stringify(
+            (window.SelectBox?.cache[field.id] ?? Array.from(field.options))
+              .map((item) => item.value)
+              .sort(),
+          );
+        const initial = members();
+        const observer = new MutationObserver(() => {
+          if (members() === initial) return;
+          submission = null;
+          changed = true;
+          mark(true);
+          observer.disconnect();
+        });
+        observer.observe(field, { childList: true });
+        observers.push(observer);
+      }
+    };
+    const observers = [];
+    if (document.readyState === 'complete') watchChosen();
+    else window.addEventListener('load', watchChosen, { once: true });
     const guard = (event) => {
       if (!changed || (submission && !submission.defaultPrevented)) return;
       event.preventDefault();
@@ -243,7 +270,7 @@ function Record({ form, parts, buttons }) {
     );
     jq?.on('change.studioDirty', 'select', (event) => {
       const field = event.target;
-      if (field.closest('.empty-form')) return;
+      if (field.closest('.empty-form,.selector')) return;
       if (
         JSON.stringify(Array.from(field.selectedOptions, (o) => o.value)) !==
         initialSelections.get(field)
@@ -281,6 +308,8 @@ function Record({ form, parts, buttons }) {
           ?.focus({ preventScroll: true });
       });
     return () => {
+      window.removeEventListener('load', watchChosen);
+      for (const observer of observers) observer.disconnect();
       window.removeEventListener('beforeunload', guard);
       form.removeEventListener('submit', submitting);
       document.removeEventListener('formset:added', formsetEdit);

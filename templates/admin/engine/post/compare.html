@@ -1,0 +1,32 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="ops desk-compare">
+  <header>
+    <h2>{{ object.title|default:"Untitled" }}</h2>
+    {% if stale %}<p class="errornote">The saved version changed. Nothing was overwritten. Compare your submitted edits below.</p>{% endif %}
+    <p>Start with the {% if use_copy %}latest shared working copy{% else %}latest saved version{% endif %}. Select fields to bring over from <strong>{{ candidate }}</strong>. Each related entry includes its settings. Unchecked fields keep their current values.</p>
+    {% if conflict %}<p>The shared working copy predates a change to the saved version. Review the combined draft before saving it. Publication is a separate step.</p>{% endif %}
+  </header>
+  <form class="desk-comparison" method="post" action="{{ request.path }}{% querystring compare=None recover=None resume_copy=None %}">
+    {% csrf_token %}
+    <input type="hidden" name="_compare_version" value="{{ version }}">
+    <input type="hidden" name="_compare_source" value="{{ stamp }}">
+    {% if token %}<input type="hidden" name="_compare_token" value="{{ token }}">{% endif %}
+    {% for change in changes %}
+    <section>
+      <label class="desk-take"><input type="checkbox" name="_take" value="{{ change.key }}"{% if change.reason %} disabled{% endif %}> {{ change.label }} <span>Use {{ candidate|lower }}</span></label>
+      {% if change.reason %}<p>{{ change.reason }}</p>{% endif %}
+      <div class="desk-diff">
+        <div><strong>{% if use_copy %}Current working copy{% else %}Saved version{% endif %}</strong><div class="desk-value" tabindex="0" role="region" aria-label="Current {{ change.label }}">{{ change.current|default:"Empty" }}</div></div>
+        <div><strong>{{ candidate }}</strong><div class="desk-value" tabindex="0" role="region" aria-label="Earlier {{ change.label }}">{{ change.earlier|default:"Empty" }}</div></div>
+      </div>
+    </section>
+    {% empty %}<p>There are no different fields to bring forward.</p>{% endfor %}
+    <div class="op-tools">
+      <button name="_preview_selection" value="{{ kind }}">Review in editor</button>
+      <a href="{{ request.path }}{% querystring compare=None recover=None resume_copy=None %}">Return without changes</a>
+      <span>Nothing is saved until you save in the editor.</span>
+    </div>
+  </form>
+</div>
+{% endblock %}

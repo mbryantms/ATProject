@@ -3,7 +3,8 @@
 import logging
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import Case, F, When
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,19 @@ def dispatch(pk):
 def request_render(pk, *, clear=False, enqueue=True):
     from engine.models import Post
 
-    changes = {"render_generation": F("render_generation") + 1, "render_pending": True}
+    changes = {
+        "render_generation": F("render_generation") + 1,
+        "render_pending": True,
+        # Preserve the age of a continuously pending render across coalesced edits.
+        "render_pending_since": Case(
+            When(
+                render_pending=True,
+                render_pending_since__isnull=False,
+                then=F("render_pending_since"),
+            ),
+            default=timezone.now(),
+        ),
+    }
     if clear:
         changes["content_html_cached"] = ""
         changes["abstract_html"] = ""

@@ -14,9 +14,9 @@
         <a href="{{ posts }}?editorial=waiting">Awaiting render <b>{{ queue.waiting }}</b></a>
         <a href="{{ posts }}?editorial=running">Rendering <b>{{ queue.rendering }}</b></a>
       </div>
-      {% if queue.copies %}<h3>Working copies</h3>
+      {% if queue.copies %}<h3>Working copies · <a href="{{ posts }}?copy_editor=mine">My edits</a></h3>
         {% for post in queue.copies %}
-          <a class="desk-post" href="{% url 'admin:engine_post_change' post.pk %}"><strong>{{ post.title }}</strong><span>Continue editing</span><time>{{ post.working_copy__updated_at|date:"M j, Y" }}</time></a>
+          <a class="desk-post" href="{% url 'admin:engine_post_change' post.pk %}"><strong>{{ post.title }}</strong><span>Continue editing · {{ post.working_copy__editor__username|default:"Former editor" }}</span><time>{{ post.working_copy__updated_at|date:"M j, Y" }}</time></a>
         {% endfor %}
         <h3>Recently saved</h3>
       {% endif %}
@@ -35,6 +35,7 @@
       {% for id,label,url,kind,summary in health.saved %}<form class="op-line" action="{% url 'admin:desk_queues' %}" method="post">{% csrf_token %}
         <a href="{{ url }}">{{ label }} · {{ kind|capfirst }}</a><span>{{ summary|truncatechars:110 }}</span><button name="remove" value="{{ id }}" aria-label="Remove {{ label }}">Remove</button>
       </form>{% endfor %}{% endif %}
+      {% include "admin/operations/delays.html" with delays=health.delays %}
       <h2>Review desk</h2>
       <div class="op-grid">{% for label,url,count in health.links %}<a class="op-line" href="{{ url }}">{{ label }}<strong>{{ count|default_if_none:"→" }}</strong></a>{% endfor %}</div>
       <p>Save a filtered list to pin your own queue here.</p>

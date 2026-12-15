@@ -4,6 +4,7 @@
 {% if ready %}<span>Last sync · {{ last|default:"No successful sync recorded" }}</span>
 {% if perms.engine.change_source and perms.engine.change_sitesettings %}<form method="post">{% csrf_token %}<button name="run" value="1">Sync now</button></form>{% endif %}
 {% else %}<span>Connect a library in site settings to start syncing.</span>{% endif %}</div>
+<p><a href="{% url 'admin:engine_source_changelist' %}?review=pending">Pending PDF checks</a> · <a href="{% url 'admin:engine_source_changelist' %}?review=unavailable">No matching PDF</a></p>
 <p>Sync checks metadata and the first available PDF for each item without archived files. <a href="{% url 'admin:engine_source_changelist' %}?review=pdf">Review sources with PDF failures</a>. To retry, select the affected sources and choose Sync Zotero metadata and retry missing first PDFs.</p>
 {% for run in runs %}<div class="op-line"><strong>{{ run.scope|capfirst }} · {{ run.started|date:"M j, H:i" }}</strong>
 {% if not run.finished %}Started · check worker{% else %}{% for label,n in run.labels.items %}<span>{{ label|capfirst }} {{ n }}</span>{% empty %}No changes{% endfor %}{% endif %}</div>
@@ -19,6 +20,7 @@
 <span>Local<br>{{ change.local_display }}</span>
 <span><input type="checkbox" name="take" value="{{ change.name }}" {% if not change.conflict %}checked{% endif %}> Use Zotero<br>{{ change.remote_display }}</span>
 </label>{% if change.conflict and row.source.zotero_raw %}<p>Last synced value · {{ change.previous_display }}</p>{% endif %}{% endfor %}
+{% if row.check_pdf %}<p>If the archive is still empty, saving will resume the PDF check in the original library. New files are private.</p>{% endif %}
 {% if perms.engine.change_source %}<button>Save decisions</button>{% endif %}</form>
 </section>{% empty %}<p>No conflicting edits to review.</p>{% endfor %}
 {% include "admin/operations/pager.html" %}</div>{% endblock %}

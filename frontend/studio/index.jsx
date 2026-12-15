@@ -263,7 +263,9 @@ function App() {
   const [fallback, setFallback] = useState(
     Boolean(workspace() && current() !== workspace()),
   );
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(
+    Boolean(form.querySelector('.desk-stage[data-preview]')),
+  );
   const [, refresh] = useState(0);
   const [words, setWords] = useState(wordCount);
   const state = publication();
@@ -313,7 +315,7 @@ function App() {
   }
   useLayoutEffect(() => {
     let ready = false,
-      changed = false,
+      changed = Boolean(form.querySelector('.desk-stage[data-preview]')),
       timer;
     const show = () => {
       ready = true;

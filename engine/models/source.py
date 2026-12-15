@@ -11,6 +11,7 @@ queryable fields and a canonical CSL-JSON representation for citation formatting
 
 import logging
 
+from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
@@ -360,7 +361,12 @@ class Source(TimeStampedModel, SoftDeleteModel):
         blank=True,
         default="",
         editable=False,
-        choices=[("lookup", "PDF lookup failed"), ("transfer", "PDF download failed")],
+        choices=[
+            ("lookup", "PDF lookup failed"),
+            ("transfer", "PDF download failed"),
+            ("pending", "PDF check pending"),
+            ("unavailable", "No PDF available"),
+        ],
     )
     zotero_version = models.IntegerField(
         null=True,
@@ -417,8 +423,6 @@ class Source(TimeStampedModel, SoftDeleteModel):
     @property
     def may_archive(self):
         from urllib.parse import urlsplit
-
-        from django.conf import settings
 
         if not (settings.WAYBACK_AUTO_SUBMIT and self.archive_consent and self.url):
             return False
@@ -683,6 +687,17 @@ class SourceFile(TimeStampedModel):
     )
     original_filename = models.CharField(max_length=255, blank=True)
     size = models.PositiveBigIntegerField(default=0)
+    rights_checked_at = models.DateTimeField(null=True, editable=False)
+    rights_checked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        editable=False,
+        related_name="+",
+        on_delete=models.SET_NULL,
+    )
+    rights_note = models.CharField(
+        blank=True, editable=False, max_length=500, db_default="", default=""
+    )
     extracted_text = models.TextField(
         blank=True,
         help_text="Full text extracted for search indexing (async).",
@@ -713,7 +728,6 @@ class SourceFile(TimeStampedModel):
         super().clean()
         if not self.file:
             return
-        from django.conf import settings
 
         if not self.file._committed:
             if not settings.TESTING and (
@@ -780,6 +794,20 @@ class SourceFile(TimeStampedModel):
                     "original_filename",
                     "extracted_text",
                     "is_public",
+                }
+        if previous and (
+            previous.is_public != self.is_public
+            or previous.source_id != self.source_id
+            or previous.sha256 != self.sha256
+            or previous.file.name != self.file.name
+        ):
+            self.rights_checked_at = self.rights_checked_by = None
+            self.rights_note = ""
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {
+                    "rights_checked_at",
+                    "rights_checked_by",
+                    "rights_note",
                 }
         self._needs_extraction = file_changed and not self.extracted_text
         if file_changed:

@@ -230,8 +230,9 @@ Check this byline before publishing.
   editor before leaving. File bytes are excluded. Reopen the same item and
   choose Resume editing or Discard recovery. There is one recovery per editor
   per item and one each for a new post and a new page. Other tabs cannot
-  overwrite a newer snapshot. If the saved version changes, copy the earlier
-  Markdown into the latest form. A successful save clears the resumed snapshot.
+  overwrite a newer snapshot. Choose **Compare recovery** to inspect individual
+  differences. Automatic recovery pauses while you review that selection.
+  Saving clears only the snapshot you reviewed, if it is still current.
 - **Publication checks** in Publication lists incomplete fields and Markdown
   findings. Choose a row to jump there. Django validates the submitted form.
 - **Preview** renders the current text, byline, ratings, outline, references
@@ -244,12 +245,28 @@ Check this byline before publishing.
 - **Discard copy** is in History for posts and Publication for pages. It removes the shared edit.
   Confirm the discard explicitly. **Last discarded working copy** retains only
   the latest discarded form. Choose **Review discarded copy** before saving it.
-  If the underlying version changed, copy needed values from the JSON into
-  the latest form. Keep that export private. Private recovery is separate.
+  **Compare discarded copy** works even if the underlying article changed.
+  Replacing a stale shared copy retains the previous shared form as the latest
+  discard. Keep optional JSON backups private.
   Revision restore replaces Markdown only. On a published or scheduled post it opens a
   working copy and leaves the live version intact. A stale tab cannot replace
   a newer copy. Preserve your text before reloading a conflict. Review any
   independent changes to shared sources, attachments and linked records.
+- **Compare edits** opens when a stale tab tries to save. To start manually,
+  use **Compare with saved version**, **Compare discarded copy** or **Compare recovery**.
+  1. Check the column headings. Comparing the shared copy starts from the saved
+     version. A private or discarded comparison starts from the latest working
+     copy when it is current, otherwise from the saved record.
+  2. Check the fields to bring forward. Unchecked values stay as shown in the
+     first column. A selection of tags or categories replaces the entire set.
+     Each attachment, further reading entry or featured topic includes its own
+     settings. Recreate missing relationships manually. Files are never copied.
+  3. Choose **Review in editor**. Check both the Markdown and the publication
+     settings. Saving a working copy keeps the public version intact. A stale
+     shared copy must be saved again before publishing. Drafts and inactive
+     pages use the usual direct save. Leave without saving to cancel.
+  4. If another edit arrives, compare again. Independently edited shared media
+     and source records keep their current library values.
 - **Evidence and corrections** are public when published. Explain limitations
   and the effect of any correction. Research review checks references, media,
   alt text, Markdown fences and a nonempty evidence note on publication.
@@ -425,11 +442,28 @@ underlying records untouched.
   record. Recheck rights before opting in again. Resolve pending Zotero
   reviews and saved form references before merging. Two distinct Zotero
   records must be reconciled in the library first.
+- **Working-copy editor** filters Posts and Pages by the person who last saved
+  the shared draft. Choose **My working copies** for handoffs and save the
+  filtered list as a queue. **My writing** still follows the byline.
 - **Archive** distinguishes private files from files approved for readers.
   Reader access also requires a live public citation. Revoke sharing from
   the list or open a source to change its file settings. Check older storage
   separately. Disabling the Django download route cannot withdraw copies
   already shared elsewhere.
+- **File rights to review** opens files without a recorded check. A missing
+  check does not tell you whether sharing was previously authorized.
+  1. Open the source and verify the exact document in Files. Check the license,
+     permission record and any older public location. Use **Legacy files** to
+     locate older storage. A move does not revoke the previous URL.
+  2. If you cannot establish permission, revoke existing sharing first. Review
+     the updated file again. Sharing off blocks reader access through the site.
+  3. Open **Record review**, enter an internal note with the basis for your
+     decision and select **Record without changing access**. This logs the
+     reviewer, time and note. Changes to the file or sharing decision require
+     a new review. Granting access remains a separate action in Files.
+  4. The Sources list summarizes access for authorized reviewers. A badge for
+     reader access means at least one approved file has a live citation. Check
+     each file individually if a source has several.
 - **Zotero review** shows recent import counts. Once a baseline is available,
   a local edit and a different incoming change to the same field hold the
   item for review. Check only incoming values you want to use. Saving the
@@ -447,6 +481,12 @@ underlying records untouched.
   from other libraries retain their files and citation keys and stop syncing.
   Check for duplicate works before citing. Matching remote keys across
   libraries never identify the same work by themselves.
+- After **Save decisions**, a PDF-enabled import resumes its first attachment
+  check if the archive was empty and the source still belongs to the same
+  library. It keeps your metadata choices. **Pending PDF checks** covers
+  queued work. **No matching PDF** means Zotero returned no PDF attachment.
+  Metadata-only imports and conflicts created before the upgrade do not request
+  a download. Select the source and run the targeted sync if needed.
 - **PDF failures** are separate from metadata results. The import looks for
   the first available PDF when an item has no archived file. Follow **Review
   sources with PDF failures**, select the sources and run **Sync Zotero metadata
@@ -477,6 +517,14 @@ underlying records untouched.
   its parent to move it. Changing the slug in admin creates a redirect.
   To combine topics, select two of the same type and run **Merge two topics**.
   Check the destination carefully. The other topic is removed after transfer.
+- **Asset collections** group ordinary media for staff. They have no public
+  collection page. Moving a file into a collection does not restrict its URL.
+- **Oldest pending work** on the dashboard flags a continuously pending render
+  after 10 minutes or an eligible overdue publication after 5 minutes. A render
+  can be waiting or running. Check its queue and worker status before retrying.
+  Current failures and blocked schedules have separate queues. Worker status
+  and Render recovery show the oldest items even before those thresholds.
+  These are in-app notices, with no external notifications.
 - Use **Worker status** for live activity. **Render recovery** lists current
   failures and allows a retry after checking the cause. New edits supersede
   earlier failures. Retry media through the filtered rendition list and

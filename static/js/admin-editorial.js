@@ -64,7 +64,10 @@
   const status = recovery.querySelector('.desk-autosave');
   const prompt = recovery.querySelector('.desk-recover-prompt');
   const token = field('_recovery_version');
-  let paused = Boolean(prompt) || !field('csrfmiddlewaretoken');
+  let paused =
+    recovery.hasAttribute('data-paused') ||
+    Boolean(prompt) ||
+    !field('csrfmiddlewaretoken');
   if (!field('csrfmiddlewaretoken'))
     status.textContent = 'Offline sample · recovery disabled';
   let changed = false;
