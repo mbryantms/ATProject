@@ -24,6 +24,7 @@ def request_render(pk, *, clear=False, enqueue=True):
     changes = {"render_generation": F("render_generation") + 1, "render_pending": True}
     if clear:
         changes["content_html_cached"] = ""
+        changes["abstract_html"] = ""
     if Post.objects.filter(pk=pk).update(**changes):
         if not enqueue:
             return

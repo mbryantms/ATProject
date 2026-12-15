@@ -2,7 +2,7 @@
 
 from django import template
 from django.contrib import admin
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 
 from engine.models import Page, Post, SiteSettings
 
@@ -71,21 +71,31 @@ def writing_queue(context):
     if context.get("app_label") or not posts.has_view_or_change_permission(request):
         return None
     qs = posts.get_queryset(request).filter(is_deleted=False)
+    from engine.admin.operations import running_renders
+
+    running = running_renders(qs)
     totals = qs.aggregate(
         drafts=Count("pk", filter=Q(status=Post.Status.DRAFT)),
         scheduled=Count("pk", filter=Q(status=Post.Status.SCHEDULED)),
-        rendering=Count("pk", filter=Q(render_pending=True)),
+        waiting=Count(
+            "pk",
+            filter=Q(render_pending=True)
+            & ~Q(render_failure__generation=F("render_generation"))
+            & ~Q(pk__in=running),
+        ),
+        rendering=Count("pk", filter=Q(pk__in=running)),
     )
     return {
         **totals,
+        "running": running,
         "copies": qs.filter(has_copy=True)
         .order_by("-working_copy__updated_at")
         .values("pk", "title", "working_copy__updated_at")[:5]
         if posts.has_change_permission(request)
         else [],
-        "recent": qs.only("title", "updated_at", "status", "render_pending").order_by(
-            "-updated_at", "-pk"
-        )[:5],
+        "recent": qs.annotate(render_failed=F("_failed"))
+        .only("title", "updated_at", "status", "render_pending")
+        .order_by("-updated_at", "-pk")[:5],
         "add": posts.has_add_permission(request),
     }
 

@@ -47,6 +47,10 @@ async function uploadFile(url, file, getOwnerId, getOwnerType) {
   if (!res.ok) {
     throw new Error(data.error || `upload failed (HTTP ${res.status})`);
   }
+  if (data.staged)
+    document.dispatchEvent(
+      new CustomEvent('studio:stage-asset', { detail: data, cancelable: true }),
+    );
   return data;
 }
 

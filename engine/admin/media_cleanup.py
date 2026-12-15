@@ -25,6 +25,7 @@ from engine.models import (
     PublishedEdition,
     SourceFile,
 )
+from engine.models.post import DiscardedCopy
 
 logger = logging.getLogger(__name__)
 # Retain even examples and historic aliases. False positives are preferable to
@@ -33,7 +34,7 @@ KEY = re.compile(r"@(?:asset:)?([\w/-]+)")
 PATH = re.compile(r"""assets/[^?#\s"'<>)}\]]+""")
 
 
-def protected_references():
+def reference_ids(value):
     keys, paths, ids = set(), set(), set()
 
     def scan(value):
@@ -42,7 +43,7 @@ def protected_references():
             paths.update(PATH.findall(value))
         elif isinstance(value, dict):
             for name, item in value.items():
-                if name == "asset" or name.endswith("-asset"):
+                if name in {"asset", "asset__id"} or name.endswith("-asset"):
                     ids.update(
                         str(i) for i in (item if isinstance(item, list) else [item])
                     )
@@ -51,6 +52,12 @@ def protected_references():
             for item in value:
                 scan(item)
 
+    scan(value)
+    return keys, paths, ids
+
+
+def protected_references():
+    keys, paths, ids = set(), set(), set()
     for model, fields in (
         (Post, ("content_markdown", "abstract")),
         (Page, ("content",)),
@@ -59,9 +66,13 @@ def protected_references():
         (PostWorkingCopy, ("fields",)),
         (PageWorkingCopy, ("fields",)),
         (EditorRecovery, ("fields",)),
+        (DiscardedCopy, ("fields",)),
     ):
         for values in model._base_manager.values_list(*fields).order_by().iterator():
-            scan(values)
+            found_keys, found_paths, found_ids = reference_ids(values)
+            keys.update(found_keys)
+            paths.update(found_paths)
+            ids.update(found_ids)
     return keys, paths, ids
 
 

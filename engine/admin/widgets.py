@@ -19,23 +19,24 @@ from engine.icons import SPRITE_STATIC_PATH, lucide_icon_names
 # Muted preset swatches shown as a clickable row beside the color dialog.
 # Chosen to sit well against the site's monochrome ground; any other color
 # can still be picked in the native dialog or typed as hex.
-COLOR_PRESETS = [
-    "#8A6D3B",  # ochre
-    "#A33B2E",  # brick
-    "#B45309",  # rust
-    "#7F1D1D",  # oxblood
-    "#4D7C0F",  # moss
-    "#166534",  # pine
-    "#0F766E",  # teal
-    "#3B6D8A",  # steel blue
-    "#1E40AF",  # ultramarine
-    "#5B21B6",  # violet
-    "#86198F",  # plum
-    "#9D174D",  # mulberry
-    "#374151",  # slate
-    "#6B7280",  # grey (Tag default)
-    "#3B82F6",  # azure (AssetTag default)
-]
+COLOR_NAMES = {
+    "#8A6D3B": "Ochre",
+    "#A33B2E": "Brick",
+    "#B45309": "Rust",
+    "#7F1D1D": "Oxblood",
+    "#4D7C0F": "Moss",
+    "#166534": "Pine",
+    "#0F766E": "Teal",
+    "#3B6D8A": "Steel blue",
+    "#1E40AF": "Ultramarine",
+    "#5B21B6": "Violet",
+    "#86198F": "Plum",
+    "#9D174D": "Mulberry",
+    "#374151": "Slate",
+    "#6B7280": "Gray",
+    "#3B82F6": "Azure",
+}
+COLOR_PRESETS = list(COLOR_NAMES)
 
 # Typographic marks and emoji offered alongside the Lucide set — these render
 # as literal text on the public site, so they remain first-class values.
@@ -160,8 +161,15 @@ class ColorInput(forms.TextInput):
         swatches = format_html_join(
             "",
             '<button type="button" class="mk-color-swatch" data-color="{0}" '
-            'style="background-color:{0}" title="{0}"></button>',
-            ((c,) for c in self.presets),
+            'style="background-color:{0}" title="{1}" aria-label="{1}" aria-pressed="{2}"></button>',
+            (
+                (
+                    c,
+                    f"{COLOR_NAMES.get(c, 'Color')} {c}",
+                    str(c.lower() == str(value).lower()).lower(),
+                )
+                for c in self.presets
+            ),
         )
         return format_html(
             '<span class="mk-color-picker">'

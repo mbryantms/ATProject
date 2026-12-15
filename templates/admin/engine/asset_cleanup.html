@@ -146,7 +146,7 @@
     <p>
       <strong>Task queued.</strong><br>
       Task ID: <code class="mk-code">{{ cleanup_results.task_id }}</code><br>
-      Follow <a href="{% url 'admin:celery_status' %}">worker activity</a> and refresh the preview to verify remaining items.
+      {% if perms.engine.view_operations %}Follow <a href="{% url 'admin:celery_status' %}">worker activity</a> and refresh{% else %}Refresh{% endif %} the preview to verify remaining items.
     </p>
   {% else %}
     <ul class="mk-inline-list">

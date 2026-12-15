@@ -288,7 +288,17 @@ def asset_edited(sender, instance, created, update_fields=None, **kwargs):
     if not created and (
         not update_fields
         or set(update_fields)
-        & {"alt_text", "caption", "file", "status", "title", "key"}
+        & {
+            "alt_text",
+            "caption",
+            "file",
+            "status",
+            "title",
+            "key",
+            "is_public",
+            "permissions",
+            "is_deleted",
+        }
     ):
         from engine.tasks import _rerender_posts_referencing_asset
 

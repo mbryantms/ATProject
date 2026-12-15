@@ -264,14 +264,13 @@ def enhance_image_assets(html: str, context: dict) -> str:
     from engine.models import Asset, AssetMetadata
 
     soup = get_shared_soup(html, context)
-    post = context.get("post")
+    post = context.get("content_object") or context.get("post")
     attachments = {}
-    if (
-        getattr(post, "pk", None)
-        and hasattr(post, "post_assets")
-        and "#asset-data:" in html
-    ):
-        for item in post.post_assets.select_related("asset"):
+    if "#asset-data:" in html:
+        rows = getattr(post, "_editor_assets", None)
+        if rows is None and getattr(post, "pk", None) and hasattr(post, "post_assets"):
+            rows = post.post_assets.select_related("asset")
+        for item in rows or ():
             attachments.setdefault(item.asset.key, item)
     lcp_emitted = False  # first eligible image gets fetchpriority="high"
 
@@ -308,8 +307,13 @@ def enhance_image_assets(html: str, context: dict) -> str:
 
         try:
             attachment = attachments.get(asset_key)
-            asset = attachment.asset if attachment else Asset.objects.get(key=asset_key)
+            asset = (
+                attachment.asset if attachment else Asset.available().get(key=asset_key)
+            )
         except Asset.DoesNotExist:
+            asset = None
+        if not asset or not asset.is_available:
+            img.decompose()
             continue
 
         img["src"] = base_url

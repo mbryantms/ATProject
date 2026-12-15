@@ -153,6 +153,8 @@
       for (const name of [
         'title',
         'show_toc',
+        'hero_image_url',
+        'og_image_url',
         'first_line_caps',
         'dropcap_style',
         'subtitle',
@@ -174,6 +176,10 @@
         'categories',
       ])
         for (const value of values.getAll(name)) form.append(name, value);
+      for (const [key, value] of values) {
+        if (/^(post|page)_assets-/.test(key) && !key.includes('__prefix__'))
+          form.append(key, value);
+      }
       if (ownerId) form.append('object_id', ownerId);
       if (ownerType) form.append('owner_type', ownerType);
 
@@ -188,6 +194,20 @@
         })
         .then(function (json) {
           renderLint(json.lint || []);
+          if (json.ok && json.social_image) {
+            const box = document.getElementById('markdown-preview-lint');
+            const image = document.createElement('img');
+            image.width = 128;
+            image.loading = 'lazy';
+            image.referrerPolicy = 'no-referrer';
+            image.alt = 'Social and feed preview';
+            image.src = json.social_image;
+            const summary = document.createElement('summary');
+            summary.textContent = 'Social and feed image';
+            const details = document.createElement('details');
+            details.append(summary, image);
+            box.append(details);
+          }
           if (json.ok) {
             setIframeDoc(json.html);
           } else {

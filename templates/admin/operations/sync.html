@@ -4,8 +4,9 @@
 {% if ready %}<span>Last sync · {{ last|default:"No successful sync recorded" }}</span>
 {% if perms.engine.change_source and perms.engine.change_sitesettings %}<form method="post">{% csrf_token %}<button name="run" value="1">Sync now</button></form>{% endif %}
 {% else %}<span>Connect a library in site settings to start syncing.</span>{% endif %}</div>
+<p>Sync checks metadata and the first available PDF for each item without archived files. <a href="{% url 'admin:engine_source_changelist' %}?review=pdf">Review sources with PDF failures</a>. To retry, select the affected sources and choose Sync Zotero metadata and retry missing first PDFs.</p>
 {% for run in runs %}<div class="op-line"><strong>{{ run.scope|capfirst }} · {{ run.started|date:"M j, H:i" }}</strong>
-{% if not run.finished %}Started · check worker{% else %}{% for label,n in run.counts.items %}<span>{{ label|capfirst }} {{ n }}</span>{% empty %}No changes{% endfor %}{% endif %}</div>
+{% if not run.finished %}Started · check worker{% else %}{% for label,n in run.labels.items %}<span>{{ label|capfirst }} {{ n }}</span>{% empty %}No changes{% endfor %}{% endif %}</div>
 {% empty %}<p>No sync runs recorded yet.</p>{% endfor %}</section>
 <h2>Pending reviews · {{ rows.paginator.count }}</h2>
 {% for row in rows %}<section>

@@ -3,9 +3,64 @@
   const recovery = document.querySelector('.desk-recovery');
   if (!recovery) return;
   const form = recovery.closest('form');
+  // Only explicit confirmation creates a submitter. Enter in an unrelated
+  // input must always select an ordinary save, including within hidden tabs.
+  form.querySelector('[data-confirm-discard]')?.addEventListener('click', () => {
+    if (
+      !window.confirm(
+        'Discard the saved shared working copy for every editor? The latest discarded copy can be recovered. Unsaved edits will be lost.',
+      )
+    )
+      return;
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.name = '_discard_copy';
+    submit.value = '1';
+    submit.hidden = true;
+    form.append(submit);
+    form.requestSubmit(submit);
+    // A pending private autosave may need to resubmit with this same button.
+    if (!pending) submit.remove();
+    else pending.finally(() => submit.remove());
+  });
   const field = (name) => form.elements.namedItem(name);
   const post = form.id === 'post_form';
   const body = field(post ? 'content_markdown' : 'content');
+  document.addEventListener('studio:stage-asset', (event) => {
+    const asset = event.detail;
+    const prefix = post ? 'post_assets' : 'page_assets';
+    const group = form.querySelector('#' + prefix + '-group');
+    const selectors = () => [
+      ...(group?.querySelectorAll(
+        '.inline-related:not(.empty-form) select[name$="-asset"]',
+      ) || []),
+    ];
+    if (selectors().some((select) => select.value === String(asset.asset_id))) return;
+    let select = selectors().find(
+      (el) =>
+        !el.value &&
+        !el.closest('.inline-related').querySelector('input[name$="-id"]')?.value,
+    );
+    if (
+      !select &&
+      group &&
+      Number(field(prefix + '-TOTAL_FORMS').value) <
+        Number(field(prefix + '-MAX_NUM_FORMS').value)
+    ) {
+      group.querySelector('.add-row a')?.click();
+      select = selectors().find((el) => !el.value);
+    }
+    if (!select) {
+      event.preventDefault();
+      window.alert(
+        'The media is in the library, but the attachment could not be staged. Check inline permissions and attachment limits.',
+      );
+      return;
+    }
+    select.add(new Option(asset.title || asset.key, asset.asset_id, true, true));
+    window.django?.jQuery(select).trigger('change.select2');
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
   const status = recovery.querySelector('.desk-autosave');
   const prompt = recovery.querySelector('.desk-recover-prompt');
   const token = field('_recovery_version');

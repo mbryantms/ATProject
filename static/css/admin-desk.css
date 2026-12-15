@@ -1389,14 +1389,26 @@ body .desk-bound .desk-actions input.default {
 body.change-form .form-row :is(.help, .readonly) {
   overflow-wrap: anywhere;
 }
-#result_list .field-post_title_with_status {
-  min-width: 170px;
+#result_list :is(.field-post_title_with_status, .field-work_title) {
+  min-width: 12rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-#result_list .field-title_truncated {
-  min-width: 160px;
+#result_list :is(.field-citation_key_display, .field-markdown_key_compact) {
+  min-width: 8rem;
+  max-width: 16rem;
+  white-space: normal;
 }
-#result_list .field-stats_compact {
-  white-space: nowrap;
+#result_list :is(.field-citation_key_display, .field-markdown_key_compact) code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+#result_list .list-detail {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--body-quiet-color);
 }
 #result_list :is(th, td) {
   padding: 10px;
@@ -1512,4 +1524,324 @@ html[data-theme='dark'] .mdh-icon {
   body .mdh-columns .mdh-icon {
     grid-template-columns: minmax(0, 1fr) auto;
   }
+}
+
+/* Keep the key readable and leave the copy control in a predictable place. */
+#result_list.su-records
+  :is(.field-citation_key_display, .field-markdown_key_compact)
+  code {
+  display: inline-block;
+  max-width: calc(100% - 4.25rem);
+  vertical-align: middle;
+}
+#result_list.su-records .mk-copy-btn {
+  vertical-align: middle;
+}
+#result_list.su-records
+  :is(.mk-asset-row__thumb--placeholder, .mk-asset-row__meta, .list-detail) {
+  text-decoration: none;
+}
+#result_list.su-records
+  :is(
+    .field-asset_title_with_preview,
+    .field-collection_name_with_cover,
+    .field-post_title_with_status,
+    .field-work_title
+  )
+  > a {
+  display: block;
+  text-decoration: none;
+}
+#result_list.su-records
+  :is(
+    .field-asset_title_with_preview,
+    .field-collection_name_with_cover,
+    .field-post_title_with_status,
+    .field-work_title
+  )
+  > a:hover {
+  color: var(--link-hover-color);
+  background: var(--selected-row);
+}
+#result_list.su-records
+  .field-asset_title_with_preview
+  .mk-asset-row__thumb--placeholder {
+  font: 600 11px/1 var(--font-family-monospace);
+  text-transform: uppercase;
+}
+#changelist .results:has(.su-records) {
+  container: records / inline-size;
+}
+@container records (max-width: 850px) {
+  #changelist #result_list.su-records,
+  #changelist #result_list.su-records :is(thead, tbody) {
+    display: block;
+    width: 100%;
+  }
+  #changelist #result_list.su-records thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 4px;
+    background: var(--darkened-bg);
+    border-bottom: 1px solid var(--hairline-color);
+  }
+  #changelist #result_list.su-records thead tr:has(.sortable)::before {
+    content: 'Sort by';
+    color: var(--body-quiet-color);
+    font-size: 11px;
+    padding-inline: 8px 4px;
+  }
+  #changelist #result_list.su-records thead th {
+    border: none;
+    max-width: 100%;
+  }
+  #changelist #result_list.su-records thead th:not(.sortable, .action-checkbox-column) {
+    display: none;
+  }
+  #changelist #result_list.su-records thead .action-checkbox-column {
+    order: -1;
+    padding: 6px 8px;
+  }
+  #changelist #result_list.su-records tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: 8px 16px;
+    padding: 12px;
+    border-bottom: 1px solid var(--hairline-color);
+    position: relative;
+  }
+  #changelist #result_list.su-records tbody tr:is(:hover, .selected) {
+    background: var(--selected-row);
+  }
+  #changelist #result_list.su-records tbody :is(th, td) {
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+  #changelist #result_list.su-records tbody .action-checkbox {
+    position: absolute;
+    top: 13px;
+    left: 12px;
+  }
+  #changelist
+    #result_list.su-records
+    tbody
+    tr
+    > :is(
+      :first-child:not(.action-checkbox),
+      .action-checkbox + *,
+      .field-citation_key_display,
+      .field-markdown_key_compact,
+      .field-editorial_note
+    ) {
+    grid-column: 1 / -1;
+  }
+  #changelist #result_list.su-records tbody .action-checkbox + * {
+    padding-left: 1.8rem;
+  }
+  #changelist
+    #result_list.su-records
+    tbody
+    [data-column]:not(:first-child, .action-checkbox + *)::before {
+    content: attr(data-column);
+    display: block;
+    color: var(--body-quiet-color);
+    font-size: 11px;
+    font-weight: 500;
+    margin-bottom: 2px;
+  }
+  #changelist #result_list.su-records .mk-asset-row > div {
+    min-width: 0;
+  }
+  #changelist #result_list.su-records .mk-pill {
+    white-space: normal;
+  }
+}
+
+/* Editable inlines have their own identities. Django's duplicate caption
+   must not be positioned across their inputs. Keep hidden formset IDs. */
+:is(
+  #citations-group,
+  #aliases-group,
+  #renditions-group,
+  #post_usages-group,
+  #page_usages-group,
+  #further_reading-group
+) {
+  container: inline-editor / inline-size;
+  min-width: 0;
+}
+.studio-shell
+  :is(
+    #citations-group,
+    #aliases-group,
+    #renditions-group,
+    #post_usages-group,
+    #page_usages-group,
+    #further_reading-group
+  )
+  .tabular {
+  & .original {
+    display: none;
+  }
+  & :is(.wrapper, fieldset, table, tr, td) {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  & table {
+    table-layout: fixed;
+    width: 100%;
+  }
+  & table tbody tr.form-row td {
+    padding: 10px 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+  }
+  & td p {
+    margin: 0;
+    line-height: 1.45;
+  }
+  &
+    :is(
+      input:not([type='checkbox'], [type='hidden']),
+      textarea,
+      select,
+      .select2-container,
+      .related-widget-wrapper
+    ) {
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100% !important;
+    max-width: 100%;
+  }
+  & textarea {
+    min-height: 4em;
+    height: 5em;
+    resize: vertical;
+  }
+  & td.delete:empty,
+  & th:last-child:empty {
+    display: none;
+  }
+  & th:last-child:not(:empty) {
+    width: 66px;
+  }
+  & .column-position {
+    width: 78px;
+  }
+  & .column-order {
+    width: 52px;
+  }
+  & th {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  & td.delete input {
+    margin: 0;
+  }
+}
+@container inline-editor (max-width: 1040px) {
+  .studio-shell
+    :is(
+      #citations-group,
+      #aliases-group,
+      #renditions-group,
+      #post_usages-group,
+      #page_usages-group,
+      #further_reading-group
+    )
+    .tabular {
+    & :is(table, tbody) {
+      display: block;
+      width: 100%;
+    }
+    & thead {
+      position: absolute;
+      clip-path: inset(50%);
+      height: 1px;
+      width: 1px;
+      overflow: hidden;
+    }
+    & table tbody tr.form-row:not(.empty-form) {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+      align-items: start;
+      gap: 10px;
+      padding: 12px;
+      border-bottom: 1px solid var(--hairline-color);
+    }
+    & table tbody tr.form-row td:not(.original, .hidden, :empty) {
+      display: block;
+      padding: 0;
+      border: 0;
+      background: none;
+      width: auto;
+    }
+    & td[data-column]::before {
+      display: block;
+      content: attr(data-column);
+      color: var(--body-quiet-color);
+      font:
+        500 12px/1.4 system-ui,
+        sans-serif;
+      margin-bottom: 5px;
+    }
+    &
+      td:is(
+        .field-annotation,
+        .field-note,
+        .field-custom_caption,
+        .field-custom_alt_text,
+        .field-source,
+        .field-page,
+        .field-post
+      ) {
+      grid-column: 1 / -1;
+    }
+    & td.field-source_display {
+      grid-column: span 2;
+    }
+    & :is(.add-row, .add-row td, .row-form-errors, .row-form-errors td) {
+      display: block;
+    }
+  }
+}
+@container inline-editor (max-width: 460px) {
+  .studio-shell #citations-group .tabular table tbody tr.form-row:not(.empty-form) {
+    grid-template-columns: minmax(0, 1fr) 58px;
+  }
+  .studio-shell #citations-group .tabular td.field-source_display {
+    grid-column: auto;
+  }
+}
+
+.atp-crops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 6px;
+}
+.atp-crops figure {
+  margin: 0;
+  max-width: 100%;
+  font-size: 11px;
+}
+.atp-crop-frame {
+  height: 64px;
+  max-width: 100%;
+  margin-bottom: 4px;
+}
+.atp-crop-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 3px;
 }

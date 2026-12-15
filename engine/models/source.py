@@ -352,6 +352,16 @@ class Source(TimeStampedModel, SoftDeleteModel):
         db_index=True,
         help_text="Zotero item key for sync tracking.",
     )
+    zotero_library = models.CharField(
+        max_length=64, blank=True, editable=False, default="", db_index=True
+    )
+    zotero_pdf_issue = models.CharField(
+        max_length=12,
+        blank=True,
+        default="",
+        editable=False,
+        choices=[("lookup", "PDF lookup failed"), ("transfer", "PDF download failed")],
+    )
     zotero_version = models.IntegerField(
         null=True,
         blank=True,
@@ -470,6 +480,11 @@ class Source(TimeStampedModel, SoftDeleteModel):
 
     @transaction.atomic
     def save(self, *args, **kwargs):
+        if self._state.adding and self.zotero_key and not self.zotero_library:
+            from engine.models import SiteSettings
+
+            active = SiteSettings.objects.filter(pk=1).first()
+            self.zotero_library = active.library_scope if active else ""
         if self.merged_into_id and not self.is_deleted:
             raise ValidationError(
                 "Merged sources cannot be restored as independent records."
@@ -732,12 +747,29 @@ class SourceFile(TimeStampedModel):
                     {"file": "File content does not look like an HTML document."}
                 )
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        previous = None
+        if self.pk:
+            previous = type(self).objects.select_for_update().filter(pk=self.pk).first()
+            if (
+                previous
+                and self.file._committed
+                and (
+                    self.file.name != previous.file.name
+                    or self.sha256 != previous.sha256
+                )
+            ):
+                raise ValidationError(
+                    "The archive file changed. Reload it before saving."
+                )
         if self.file and not self.file._committed:
             self.clean()
         file_changed = self._sync_file_metadata()
         # Signal hook: enqueue text extraction for new/replaced files
-        if file_changed and self.pk:
+        if file_changed and previous:
+            if self.sha256 != previous.sha256:
+                self.is_public = False
             self.extracted_text = ""
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = set(kwargs["update_fields"]) | {
@@ -747,12 +779,12 @@ class SourceFile(TimeStampedModel):
                     "kind",
                     "original_filename",
                     "extracted_text",
+                    "is_public",
                 }
         self._needs_extraction = file_changed and not self.extracted_text
         if file_changed:
             self._dedupe_against_existing()
-        with transaction.atomic():
-            super().save(*args, **kwargs)
+        super().save(*args, **kwargs)
 
     def _sync_file_metadata(self) -> bool:
         """Fill original_filename/size/kind/sha256; return True if file is new/changed."""
@@ -794,6 +826,7 @@ class SourceFile(TimeStampedModel):
                 self.source_id,
                 exc_info=True,
             )
+            raise ValidationError("Cannot verify the archive file. Please retry.")
         return True
 
     def _dedupe_against_existing(self):

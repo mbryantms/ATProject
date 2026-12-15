@@ -106,15 +106,19 @@ export function mountLists() {
   const list = document.getElementById('changelist');
   if (!list) return;
   // Use Django's column labels even after sorting and on translated pages.
-  const report = list.querySelector('#result_list:has(.column-report_asset)');
-  if (report) {
-    const headers = Array.from(report.tHead.rows[0].cells, (cell) =>
-      cell.querySelector('.text').textContent.trim(),
+  const table = list.querySelector('#result_list');
+  if (table?.tHead && !table.querySelector('.errorlist, .errornote')) {
+    const headers = Array.from(table.tHead.rows[0].cells, (cell) =>
+      cell.querySelector('.text')?.textContent.trim(),
     );
-    for (const cell of report.querySelectorAll('tbody td')) {
-      cell.dataset.column = headers[cell.cellIndex];
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of row.cells) {
+        if (headers[cell.cellIndex]) cell.dataset.column = headers[cell.cellIndex];
+      }
     }
-    report.classList.add('su-media-report');
+    table.classList.add(
+      table.querySelector('.column-report_asset') ? 'su-media-report' : 'su-records',
+    );
   }
   const search = list.querySelector('#searchbar');
   if (search)

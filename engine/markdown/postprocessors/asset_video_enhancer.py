@@ -153,8 +153,9 @@ def enhance_video_assets(html: str, context: dict) -> str:
 
         # Get asset
         try:
-            asset = Asset.objects.get(key=asset_key)
+            asset = Asset.available().get(key=asset_key)
         except Asset.DoesNotExist:
+            element.decompose()
             continue
 
         # Determine intrinsic dimensions
@@ -224,7 +225,7 @@ def enhance_video_assets(html: str, context: dict) -> str:
             if metadata["poster"].startswith("@asset:"):
                 poster_key = metadata["poster"].replace("@asset:", "")
                 try:
-                    poster_asset = Asset.objects.get(key=poster_key)
+                    poster_asset = Asset.available().get(key=poster_key)
                     poster_url = poster_asset.file.url
                 except Asset.DoesNotExist:
                     pass

@@ -25,6 +25,8 @@ def preview_owner(request, model_admin, owner, kind, content):
         for key in (
             "title",
             "show_toc",
+            "hero_image_url",
+            "og_image_url",
             "first_line_caps",
             "dropcap_style",
             "subtitle",

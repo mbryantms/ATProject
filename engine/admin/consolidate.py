@@ -48,7 +48,14 @@ def topic_redirect(topic, slug):
         )
 
 
-class TopicTools:
+class MergePermission:
+    def has_merge_permission(self, request):
+        return self.has_change_permission(request) and self.has_delete_permission(
+            request
+        )
+
+
+class TopicTools(MergePermission):
     def save_model(self, request, obj, form, change):
         previous = (
             self.model.objects.filter(pk=obj.pk).values_list("slug", flat=True).first()
@@ -58,9 +65,7 @@ class TopicTools:
         super().save_model(request, obj, form, change)
         topic_redirect(obj, previous)
 
-    @admin.action(
-        description="Merge two topics · review impact", permissions=["change"]
-    )
+    @admin.action(description="Merge two topics · review impact", permissions=["merge"])
     def merge_topics(self, request, queryset):
         return consolidate(self, request, queryset, "merge_topics")
 
@@ -172,7 +177,11 @@ def move_links(old, new):
 
 
 def merge_sources(old, new):
-    if old.zotero_key and new.zotero_key and old.zotero_key != new.zotero_key:
+    if (
+        old.zotero_key
+        and new.zotero_key
+        and (old.zotero_library, old.zotero_key) != (new.zotero_library, new.zotero_key)
+    ):
         raise ValidationError("Resolve the two Zotero identities before merging.")
     if ZoteroProposal.objects.filter(source__in=[old, new]).exists():
         raise ValidationError("Review pending Zotero changes before merging.")
@@ -186,12 +195,16 @@ def merge_sources(old, new):
     Source.all_objects.filter(merged_into=old).update(merged_into=new)
     CitationAlias.objects.create(key=old.citation_key, source=new)
     if not new.zotero_key and old.zotero_key:
+        new.zotero_library = old.zotero_library
+        new.zotero_pdf_issue = old.zotero_pdf_issue
         new.zotero_key, new.zotero_raw, new.zotero_version = (
             old.zotero_key,
             old.zotero_raw,
             old.zotero_version,
         )
     old.zotero_key = ""
+    old.zotero_library = ""
+    old.zotero_pdf_issue = ""
     old.archive_consent = False
     for field in (
         "doi",
@@ -252,9 +265,12 @@ def consolidate(model_admin, request, queryset, action):
     model = model_admin.model
     is_source = model is Source
     rename = action == "rename_key"
-    if not model_admin.has_change_permission(request) or (
-        not rename and not model_admin.has_delete_permission(request)
-    ):
+    permitted = (
+        model_admin.has_change_permission
+        if rename
+        else model_admin.has_merge_permission
+    )
+    if not permitted(request):
         raise PermissionDenied
     records = list(
         model._base_manager.select_for_update()
@@ -334,7 +350,12 @@ def consolidate(model_admin, request, queryset, action):
             and files
             and not request.user.has_perm("engine.change_sourcefile")
         ):
-            raise PermissionDenied
+            model_admin.message_user(
+                request,
+                "These sources have archived files. Ask an editor with change access to research files to merge them.",
+                level=messages.ERROR,
+            )
+            return
     else:
         children = list(
             model.objects.filter(parent__in=records)
@@ -354,7 +375,8 @@ def consolidate(model_admin, request, queryset, action):
             is_source
             and old.zotero_key
             and new.zotero_key
-            and old.zotero_key != new.zotero_key
+            and (old.zotero_library, old.zotero_key)
+            != (new.zotero_library, new.zotero_key)
         ):
             blockers.append(
                 "Review the two different Zotero identities before merging."

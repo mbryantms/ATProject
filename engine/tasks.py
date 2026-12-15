@@ -149,20 +149,9 @@ def _rerender_posts_referencing_asset(asset):
     aliases require attachment) and global ``@asset:key`` references from
     unattached posts.
     """
-    from .models import Post, PostAsset
+    from engine.media_refresh import refresh_assets
 
-    post_ids = set(
-        PostAsset.objects.filter(asset=asset).values_list("post_id", flat=True)
-    )
-    post_ids.update(
-        Post.objects.filter(
-            content_markdown__contains=f"@asset:{asset.key}"
-        ).values_list("pk", flat=True)
-    )
-    from engine.render_queue import request_render
-
-    for post_id in sorted(post_ids):
-        request_render(post_id)
+    refresh_assets([asset.pk])
 
 
 @shared_task(
@@ -353,7 +342,7 @@ def bulk_generate_renditions(asset_ids, widths=None, formats=None):
 
 
 @shared_task
-def publish_scheduled_posts():
+def publish_scheduled_posts(post_ids=None):
     """
     Transition scheduled posts to published when their published_at time has passed.
 
@@ -369,38 +358,46 @@ def publish_scheduled_posts():
         return {"skipped": True, "reason": "Scheduled publishing is disabled."}
 
     now = timezone.now()
-    due = list(
-        Post.objects.filter(
-            status=Post.Status.SCHEDULED,
-            published_at__isnull=False,
-            published_at__lte=now,
-        )
+    due = Post.objects.filter(
+        status=Post.Status.SCHEDULED,
+        published_at__lte=now,
     )
-    if not due:
-        return {"success": True, "published": 0}
-
+    if post_ids is not None:
+        due = due.filter(pk__in=post_ids)
     from django.core.exceptions import ValidationError
+    from django.db import transaction
 
     from .render_queue import request_render
 
-    ids = []
-    for post in due:
-        try:
-            post.validate_research()
-        except ValidationError:
-            logger.warning("Publication blocked for research post %s", post.pk)
-            continue
-        if not Post.objects.filter(
-            pk=post.pk,
-            status=Post.Status.SCHEDULED,
-            published_at=post.published_at,
-            render_generation=post.render_generation,
-        ).update(status=Post.Status.PUBLISHED):
-            continue
-        ids.append(post.pk)
-        request_render(post.pk)
-    due = [p for p in due if p.pk in ids]
-
+    published = []
+    blocked = 0
+    for pk in due.order_by("pk").values_list("pk", flat=True):
+        with transaction.atomic():
+            post = due.select_for_update().filter(pk=pk).first()
+            if not post:
+                continue
+            try:
+                if post.expire_at and post.expire_at <= now:
+                    raise ValidationError("Expiration time has passed.")
+                post.validate_research()
+            except ValidationError as error:
+                Post.objects.filter(pk=pk).update(
+                    schedule_attempt=now,
+                    schedule_problem=" ".join(error.messages)[:500],
+                )
+                blocked += 1
+                continue
+            post.status = Post.Status.PUBLISHED
+            Post.objects.filter(pk=pk).update(
+                status=post.status,
+                published_by_id=post.published_by_id or post.scheduled_by_id,
+                automatic_publication=now,
+                schedule_problem="",
+                schedule_attempt=now,
+            )
+            request_render(pk)
+            published.append(post)
+    due = published
     # A bulk .update() flips the status efficiently but fires no post_save
     # signal, so the InternalLink/similarity handlers (which only run for
     # PUBLISHED posts) never see these posts go live — they would otherwise have
@@ -411,7 +408,6 @@ def publish_scheduled_posts():
     from .signals import _enqueue_similarity
 
     for post in due:
-        post.status = Post.Status.PUBLISHED  # reflect the flip in memory
         try:
             update_post_links(post)
         except Exception:
@@ -420,7 +416,7 @@ def publish_scheduled_posts():
             )
         _enqueue_similarity(post.pk)
 
-    return {"success": True, "published": len(due)}
+    return {"success": not blocked, "published": len(due), "blocked": blocked}
 
 
 @shared_task(
@@ -446,6 +442,7 @@ def update_post_derived_content(self, post_id: int):
     post = Post.objects.filter(pk=post_id).first()
     if not post:
         return {"success": False, "error": "Post unavailable"}
+    marker = render_marker(post.pk, post.render_generation)
     # A generation check is the authority. Locks only reduce redundant work.
     lock = (
         cache.lock(f"task:update_post:{post_id}", timeout=330)
@@ -455,6 +452,7 @@ def update_post_derived_content(self, post_id: int):
     if lock and not lock.acquire(blocking=False):
         raise self.retry(countdown=5, max_retries=5)
     try:
+        _mark_render_activity(cache, marker, True)
         context = {"post": post}
         html = render_markdown(post.content_markdown or "", context=context)
         if context.get("citation_fallback"):
@@ -539,18 +537,38 @@ def update_post_derived_content(self, post_id: int):
                 .filter(pk=post_id, render_generation=post.render_generation)
                 .exists()
             ):
-                RenderFailure.objects.update_or_create(
+                # Do not erase a manual retry timestamp when this generation fails again.
+                failure, _ = RenderFailure.objects.select_for_update().get_or_create(
                     post_id=post_id,
                     defaults={
                         "generation": post.render_generation,
                         "reason": type(exc).__name__,
-                        "retry_at": None,
                     },
                 )
+                if failure.generation != post.render_generation:
+                    failure.retry_at = None
+                failure.generation = post.render_generation
+                failure.reason = type(exc).__name__
+                failure.save()
         raise
     finally:
+        _mark_render_activity(cache, marker, False)
         if lock:
             lock.release()
+
+
+def _mark_render_activity(cache, key, active):
+    try:
+        if active:
+            cache.set(key, True, timeout=330)
+        else:
+            cache.delete(key)
+    except Exception:
+        logger.warning("Render activity indicator unavailable")
+
+
+def render_marker(pk, generation):
+    return f"rendering:{pk}:{generation}"
 
 
 @shared_task
@@ -562,14 +580,28 @@ def flush_views():
 
 @shared_task
 def recover_pending_renders():
+    from django.db.models import F, Q
+    from django.utils import timezone
+
     from .models import Post
     from .render_queue import dispatch
 
-    for pk in (
-        Post.objects.filter(render_pending=True)
-        .order_by("updated_at")
-        .values_list("pk", flat=True)[:100]
-    ):
+    pending = Post.objects.filter(render_pending=True)
+    failed = Q(render_failure__generation=F("render_generation"))
+    # Leave room for fresh saves even with a large backlog of recurring failures.
+    cutoff = timezone.now() - timezone.timedelta(hours=6)
+    retries = (
+        pending.filter(failed, render_failure__failed_at__lt=cutoff)
+        .filter(
+            Q(render_failure__retry_at=None) | Q(render_failure__retry_at__lt=cutoff)
+        )
+        .order_by("render_failure__failed_at", "pk")
+    )
+    retry_ids = list(retries.values_list("pk", flat=True)[:20])
+    fresh = pending.exclude(failed).order_by("updated_at", "pk")
+    for pk in fresh.values_list("pk", flat=True)[: 100 - len(retry_ids)]:
+        dispatch(pk)
+    for pk in retry_ids:
         dispatch(pk)
 
 

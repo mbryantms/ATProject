@@ -1,4 +1,4 @@
-/* global URL, process, document, window, getComputedStyle, console */
+/* global URL, process, document, window, getComputedStyle, console, setTimeout, Buffer, navigator */
 // Read-only navigation plus unsaved editor actions on an isolated fixture.
 // Supply ADMIN_TEST_URL (a local post change URL) and ADMIN_TEST_SESSION.
 const assert = require('node:assert/strict');
@@ -122,6 +122,27 @@ async function check(browser) {
       key,
     );
   }
+  // Intercept submission at the form so this probe cannot save or discard.
+  // Inspect the browser's actual implicit submitter, including hidden tabs.
+  async function checkEnter(selector) {
+    await p.locator(selector).evaluate((input) => {
+      input.form.addEventListener(
+        'submit',
+        (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          input.dataset.enterAction = event.submitter?.name || '';
+        },
+        { capture: true, once: true },
+      );
+    });
+    await p.locator(selector).press('Enter');
+    assert.match(
+      await p.locator(selector).getAttribute('data-enter-action'),
+      /^_(save|continue)$/,
+    );
+    assert.equal(await p.locator('[type=submit][name=_discard_copy]').count(), 0);
+  }
   const studio = new URL(url);
   studio.searchParams.set('studio', '1');
   for (const width of [1440, 1024, 844, 768, 390, 320]) {
@@ -166,12 +187,21 @@ async function check(browser) {
         .evaluate((el) => el.scrollWidth <= el.clientWidth),
     );
     await p.keyboard.press('Escape');
+    await checkEnter('#id_title');
     await p.fill('#id_title', 'Title kept across tabs');
     await tab('Details');
+    await checkEnter('#id_slug');
+    await checkEnter('#id_canonical_url');
     await p.fill('#id_description', 'A short summary');
     for (const name of ['Research', 'Presentation', 'History', 'Write']) {
       await tab(name);
       if (name === 'Research') {
+        const cited = p.locator('#citations-group tr.has_original').first();
+        await cited.locator('.field-source_display').waitFor();
+        assert.ok(!(await cited.locator('.original p').isVisible()));
+        assert.ok(await cited.locator('textarea').first().getAttribute('aria-label'));
+        const group = p.locator('#citations-group');
+        assert.ok(await group.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         const row = p.locator('#similar_outgoing-group tr.has_original').first();
         await row.locator('.field-target_post_link a').waitFor();
         assert.ok(!(await row.locator('.original p').isVisible()));
@@ -218,6 +248,24 @@ async function check(browser) {
           }),
         ),
       );
+      await buttons.filter({ hasText: 'Edit' }).first().click();
+      const editPanel = p.locator('.atp-card-edit');
+      const square = editPanel.getByAltText('Square crop preview');
+      await square.waitFor();
+      await editPanel.getByLabel('Title', { exact: true }).fill('Pending caption test');
+      await editPanel.getByLabel('Focal X (%)').fill('100');
+      await editPanel.getByLabel('Focal Y (%)').fill('50');
+      assert.equal(
+        await square.evaluate((img) => img.style.objectPosition),
+        '100% 50%',
+      );
+      await editPanel.getByText('Clear focal point').click();
+      assert.equal(await square.evaluate((img) => img.style.objectPosition), '50% 50%');
+      assert.equal(
+        await editPanel.getByLabel('Title', { exact: true }).inputValue(),
+        'Pending caption test',
+      );
+      await editPanel.getByText('Cancel').click();
       let calls = 0;
       await p.route('**/upload-asset/', async (route) => {
         if (route.request().method() !== 'POST') return route.fallback();
@@ -253,6 +301,21 @@ async function check(browser) {
     await p.goto(new URL(path, manage).href);
     await p.waitForSelector('#studio-navigation button');
   };
+  if (process.env.ADMIN_TEST_PAGE) {
+    await open(process.env.ADMIN_TEST_PAGE);
+    await p.waitForSelector('.st-tools');
+    assert.equal(await p.locator('[data-confirm-discard]').count(), 1);
+    await checkEnter('#id_title');
+    await p.getByRole('tab', { name: 'Details', exact: true }).click();
+    await checkEnter('#id_slug');
+  }
+  await open('engine/page/add/?workspace=history');
+  await p.waitForSelector('.st-tools');
+  await checkEnter('#id_title');
+  assert.equal(await p.locator('[data-workspace]:visible').count(), 1);
+  await p.getByRole('button', { name: 'More actions' }).click();
+  assert.equal(await p.getByRole('menuitem', { name: 'Add revision note' }).count(), 0);
+  await p.keyboard.press('Escape');
   await open('engine/post/add/');
   await p.waitForFunction(() => window.__atpMarkdownEditorView);
   const editorText = () =>
@@ -361,7 +424,21 @@ async function check(browser) {
     }
     await p.setViewportSize({ width: 1280, height: 900 });
   }
-  await open('engine/source/');
+  for (const model of ['post', 'asset', 'source']) {
+    await open('engine/' + model + '/');
+    const list = p.locator('#result_list.su-records');
+    await list.waitFor();
+    for (const width of [1280, 390, 320]) {
+      await p.setViewportSize({ width, height: 900 });
+      assert.ok(
+        await list.evaluate(
+          (el) => el.parentElement.scrollWidth <= el.parentElement.clientWidth,
+        ),
+        model + ' at ' + width,
+      );
+    }
+    await p.setViewportSize({ width: 1280, height: 900 });
+  }
   await p.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,

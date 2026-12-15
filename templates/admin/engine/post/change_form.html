@@ -9,6 +9,8 @@
     <a href="{% querystring studio='1' %}" class="desk-button">Try the new editor</a>
   {% endif %}
   {{ block.super }}
+  {% if opts.model_name == 'page' %}<datalist id="page-placements"><option value="home-intro">Homepage intro</option><option value="about">About page</option></datalist>{% endif %}
+  {% if schedule_summary %}<p role="status">{{ schedule_summary }} · {{ original.published_at|date:"M j, Y, P T" }} · Last attempt {{ original.schedule_attempt|date:"M j, Y, P T"|default:"none" }}</p>{% endif %}
   {% if desk_version %}<input type="hidden" name="_desk_version" value="{{ desk_version }}">{% endif %}
   {% if recovery_url %}
     <div class="desk-recovery" data-url="{{ recovery_url }}" data-object="{{ original.pk|default:'' }}">
@@ -19,6 +21,8 @@
           {% if outdated %}
             <details><summary>The saved version has changed. Copy your earlier text here.</summary>
               <textarea readonly aria-label="Earlier Markdown">{{ old_body }}</textarea>
+              <p>Copy the complete recovery below to keep the title, metadata and attached media settings.</p>
+              <textarea readonly aria-label="Complete recovery (JSON)">{{ old_fields }}</textarea>
             </details>
           {% else %}
             <a class="desk-button" href="?{% if not studio %}studio=0&amp;{% endif %}recover={{ snapshot_token|urlencode:'' }}">Resume editing</a>
@@ -26,6 +30,22 @@
           <span>Discard permanently removes your recovery snapshot. The saved article and shared draft stay intact.</span>
           <button type="button" class="desk-button" data-forget>Discard recovery</button>
         </div>
+      {% endif %}
+      {% if backup %}
+        <details{% if backup_resumed %} open{% endif %}>
+          <summary>Last discarded working copy · {{ backup.updated_at|date:"M j, Y, P T" }}</summary>
+          <p>Only the latest discarded copy is kept. Copy the complete form below to keep it separately.</p>
+          {% if backup_resumed %}<p role="status">Review the recovered fields before saving. No shared or published content has changed.</p>
+          {% elif backup_current %}<a class="desk-button" href="{% querystring resume_copy=backup.updated_at.isoformat recover=None %}">Review discarded copy</a>
+          {% else %}<p>The saved version changed. Transfer the fields you need manually.</p>{% endif %}
+          <textarea readonly aria-label="Discarded working copy (JSON)">{{ backup_fields }}</textarea>
+        </details>
+      {% endif %}
+      {% if copy_export %}
+        <details open><summary>Saved version changed · compare before discarding</summary>
+          <p>Preserve these fields before starting again. They include metadata and attachment settings.</p>
+          <textarea readonly aria-label="Conflicting working copy (JSON)">{{ copy_export }}</textarea>
+        </details>
       {% endif %}
       <span class="desk-autosave" role="status">{% if resumed %}Recovered · review before saving{% endif %}</span>
     </div>
@@ -43,7 +63,7 @@
   {% if desk_copy %}
     <div class="desk-copy">
       <span>Shared working copy · {{ desk_copy.editor|default:"Former editor" }} · {{ desk_copy.updated_at|date:"M j, Y, P T" }}</span>
-      <details><summary>Discard copy</summary><p>This removes the shared draft for all editors.</p><button type="submit" name="_discard_copy" class="desk-button">Confirm discard</button></details>
+      <details><summary>Discard copy</summary><p>This removes the shared draft for all editors.</p><button type="button" data-confirm-discard class="desk-button">Discard shared copy…</button></details>
     </div>
     {% if desk_conflict %}<p class="errornote">The saved version changed since this copy was created. Keep your edits elsewhere before discarding and starting again.</p>{% endif %}
   {% endif %}

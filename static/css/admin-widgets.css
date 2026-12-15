@@ -33,9 +33,15 @@
   flex-wrap: wrap;
 }
 
+.mk-color-swatch[aria-pressed='true']::after {
+  content: '✓';
+  color: white;
+  font-size: 16px;
+  text-shadow: 0 1px 3px black;
+}
 .mk-color-swatch {
-  width: 18px;
-  height: 18px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 1px solid var(--border-color, #ccc);
   border-radius: 3px;

@@ -694,7 +694,12 @@ def populate_asset_metadata(sender, instance, created, **kwargs):
     # run eagerly and block in Celery internals. Tests that need those
     # behaviors call the underlying functions (``extract_all_metadata``,
     # ``generate_asset_renditions``) directly.
-    if getattr(settings, "TESTING", False):
+    if (
+        getattr(settings, "TESTING", False)
+        or not created
+        or not instance.file
+        or instance.status in {"uploading", "processing"}
+    ):
         return
 
     result = refresh_asset_metadata(instance)
@@ -715,8 +720,14 @@ def populate_asset_metadata(sender, instance, created, **kwargs):
             ]
         )
 
-    # Extract extended metadata (EXIF, audio tags, etc.) - only on creation
-    if created:
+    from django.db import transaction
+
+    transaction.on_commit(lambda: _process_uploaded_asset(instance))
+
+
+def _process_uploaded_asset(instance):
+    """Dispatch each operation once, only after the original row is committed."""
+    if instance.file:
         metadata_enqueued = False
         try:
             # Try Celery first (async)
@@ -742,7 +753,7 @@ def populate_asset_metadata(sender, instance, created, **kwargs):
                 print(f"Error extracting metadata for {instance.key}: {e}")
 
     # Generate renditions for images (only on creation)
-    if created and instance.asset_type == "image" and instance.status == "ready":
+    if instance.asset_type == "image" and instance.status == "ready":
         # Generate renditions asynchronously if Celery is available, otherwise sync
         renditions_enqueued = False
         try:

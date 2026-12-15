@@ -31,7 +31,7 @@ const plans = {
       'Dates',
       'Content',
     ],
-    ['Files', 'Reader access reflects the last saved settings.', 'files-group'],
+    ['Files', '', 'files-group'],
     [
       'Usage',
       'Review where this source appears and when its link was last checked.',
@@ -47,13 +47,7 @@ const plans = {
     ],
   ],
   asset: [
-    [
-      'Media',
-      'Public media can appear across the site. Store private research files under Sources.',
-      'Asset',
-      'Accessibility & description',
-      'Image settings',
-    ],
+    ['Media', '', 'Asset', 'Accessibility & description', 'Image settings'],
     [
       'Organize',
       'Group this file and record its creator, source and license.',
@@ -72,15 +66,15 @@ const plans = {
       'Processing',
       'Review generated files, metadata and duplicate warnings.',
       'Processing & renditions',
+      'renditions-group',
       'Duplicates',
       'File metadata',
       'metadata-group',
-      'renditions-group',
     ],
     [
       'Access',
-      'Review access rules and deletion status before saving.',
-      'Advanced permissions',
+      'Media URLs are public. Use Sources for private research files.',
+      'Embedding',
       'System',
     ],
   ],
@@ -208,9 +202,54 @@ function Record({ form, parts, buttons }) {
         if (node.tagName === 'DETAILS') node.open = true;
     };
     const onReveal = (e) => reveal(e.detail);
+    let changed = false;
+    let submission;
     const edit = (e) => {
-      if (e.target.name || e.target.closest?.('.desk-csl,.inline-group')) mark(true);
+      if (e.target.closest?.('.selector-filter,[role=dialog]')) return;
+      if (
+        e.target.name ||
+        e.target.closest?.('.desk-csl,.inline-group') ||
+        e.type.startsWith('formset:')
+      ) {
+        submission = null;
+        changed = true;
+        mark(true);
+      }
     };
+    const guard = (event) => {
+      if (!changed || (submission && !submission.defaultPrevented)) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    const submitting = (event) => {
+      submission = event;
+    };
+    const formsetEdit = (event) => {
+      const prefix = event.detail?.formsetName;
+      if (prefix && form.elements.namedItem(prefix + '-TOTAL_FORMS')) edit(event);
+    };
+    window.addEventListener('beforeunload', guard);
+    form.addEventListener('submit', submitting);
+    document.addEventListener('formset:added', formsetEdit);
+    document.addEventListener('formset:removed', formsetEdit);
+    // Django's related-object popups can signal a selection through jQuery only.
+    const jq = window.django?.jQuery(form);
+    // Select2 and Django also emit change during startup for initial values.
+    const initialSelections = new Map(
+      Array.from(form.querySelectorAll('select'), (field) => [
+        field,
+        JSON.stringify(Array.from(field.selectedOptions, (o) => o.value)),
+      ]),
+    );
+    jq?.on('change.studioDirty', 'select', (event) => {
+      const field = event.target;
+      if (field.closest('.empty-form')) return;
+      if (
+        JSON.stringify(Array.from(field.selectedOptions, (o) => o.value)) !==
+        initialSelections.get(field)
+      )
+        edit(event);
+    });
     form.addEventListener('studio:reveal', onReveal);
     form.addEventListener('change', edit);
     form.addEventListener('input', edit);
@@ -234,8 +273,19 @@ function Record({ form, parts, buttons }) {
       requestAnimationFrame(() => {
         reveal(first);
         first.scrollIntoView({ block: 'center' });
+        const row = first.closest('.form-row,td,.inline-related');
+        row
+          ?.querySelector(
+            '[aria-invalid=true]:not([hidden]),input:not([type=hidden],[hidden]),textarea:not([hidden]),[role=combobox]',
+          )
+          ?.focus({ preventScroll: true });
       });
     return () => {
+      window.removeEventListener('beforeunload', guard);
+      form.removeEventListener('submit', submitting);
+      document.removeEventListener('formset:added', formsetEdit);
+      document.removeEventListener('formset:removed', formsetEdit);
+      jq?.off('.studioDirty');
       form.removeEventListener('studio:reveal', onReveal);
       form.removeEventListener('change', edit);
       form.removeEventListener('input', edit);
@@ -356,6 +406,8 @@ export function mountRecord(form) {
   const buttons = Array.from(
     submit?.querySelectorAll('input[type=submit],a,button') || [],
   );
+  const tools = document.querySelector('#content > .titles-and-tools > .object-tools');
+  if (tools) buttons.push(...tools.querySelectorAll('a'));
   const host = document.createElement('div');
   host.className = 'su-tabs su-record';
   nodes[0].before(host);
@@ -370,12 +422,37 @@ export function mountRecord(form) {
     ),
   );
   if (!host.querySelector('.su-record-top')) return;
-  if (buttons.length) submit.classList.add('su-preserved');
+  tools?.classList.add('su-preserved');
+  document.body.classList.add('su-editing');
+  submit?.classList.add('su-preserved');
   for (const node of nodes) {
     const details = node.querySelector(
       ':scope > details,:scope > fieldset > details,:scope > .tabular > fieldset > details',
     );
-    if (details) details.open = true;
+    if (details)
+      details.open =
+        (node.id !== 'metadata-group' &&
+          !['File metadata', 'Duplicates'].includes(
+            node.querySelector('h2')?.textContent.trim(),
+          )) ||
+        !!node.querySelector('.errors,.errorlist');
+    if (node.id === 'metadata-group') {
+      // Preserve Django's row and validation machinery. Collapse just its technical sections.
+      for (const group of node.querySelectorAll(
+        '.inline-related > fieldset:not(:has(details))',
+      )) {
+        const title = group.querySelector('h4');
+        if (!title) continue;
+        const disclosure = document.createElement('details');
+        const summary = document.createElement('summary');
+        group.prepend(disclosure);
+        disclosure.append(summary);
+        summary.append(title);
+        for (const child of Array.from(group.children))
+          if (child !== disclosure) disclosure.append(child);
+        disclosure.open = !!group.querySelector('.errors,.errorlist');
+      }
+    }
     if (node.matches('fieldset')) enhanceChoices(node);
   }
 }

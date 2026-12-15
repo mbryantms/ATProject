@@ -10,9 +10,10 @@ import difflib
 import logging
 import re
 
+from django import forms
 from django.contrib import admin, messages
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
-from django.db import transaction
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
 from django.forms.models import BaseInlineFormSet
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
@@ -21,6 +22,7 @@ from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from django.utils.text import slugify
 
 from engine.markdown import dropcaps
 from engine.markdown.cheatsheet import (
@@ -39,11 +41,12 @@ from engine.models import (
     PostSimilarity,
     PostSlugHistory,
     PostWorkingCopy,
+    SiteSettings,
 )
 
 from . import research
 from .display import admin_change_link
-from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin
+from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin, TrashFilter
 from .operations import EditorialFilter
 from .working_copy import WorkingCopyMixin, live_version
 
@@ -459,6 +462,25 @@ class ContentAssetInline(admin.StackedInline):
         )
 
 
+class ArticleAssetFormSet(OwnedInlineFormSet):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.is_bound:
+            # Django creates the inlines before validating the parent ModelForm.
+            self.instance._editor_formset = self
+
+    def clean(self):
+        super().clean()
+        aliases = set()
+        for row in self.forms:
+            if not row.cleaned_data or row.cleaned_data.get("DELETE"):
+                continue
+            alias = row.cleaned_data.get("alias")
+            if alias and alias in aliases:
+                row.add_error("alias", "Choose a different alias for this attachment.")
+            aliases.add(alias)
+
+
 class PostAssetInline(ContentAssetInline):
     fieldsets = [
         *ContentAssetInline.fieldsets,
@@ -478,7 +500,7 @@ class PostAssetInline(ContentAssetInline):
         ),
     ]
     model = PostAsset
-    formset = OwnedInlineFormSet
+    formset = ArticleAssetFormSet
     verbose_name = "Asset"
     verbose_name_plural = "Post Assets"
 
@@ -695,8 +717,136 @@ class PostFurtherReadingInline(admin.TabularInline):
 # --------------------------
 # Post admin
 # --------------------------
+class ArticleForm(forms.ModelForm):
+    def clean_slug(self):
+        slug = (
+            self.cleaned_data["slug"]
+            or slugify(self.cleaned_data.get("title", ""))[:220]
+            or "post"
+        )
+        current = Post.all_objects.exclude(pk=self.instance.pk)
+        history = PostSlugHistory.objects.exclude(post_id=self.instance.pk)
+
+        def reserved(value):
+            return (
+                current.filter(slug=value).exists()
+                or history.filter(old_slug=value).exists()
+            )
+
+        if reserved(slug) or getattr(self, "duplicate_slug", False):
+            suffix = 2
+            while reserved(candidate := f"{slug[:210]}-{suffix}"):
+                suffix += 1
+            if not self.cleaned_data["slug"]:
+                return candidate
+            collision = current.filter(slug=slug, is_deleted=True).first()
+            message = "This address is reserved by a post or redirect."
+            if collision:
+                message = "This address is reserved by a post in Trash."
+                if self.can_restore:
+                    message = format_html(
+                        '{} <a href="{}?is_deleted__exact=1&q={}">Review in Trash</a>.',
+                        message,
+                        reverse("admin:engine_post_changelist"),
+                        slug,
+                    )
+            raise ValidationError(
+                format_html("{} Try <code>{}</code>.", message, candidate)
+            )
+        return slug
+
+    def clean(self):
+        data = super().clean()
+        status = data.get("status")
+        date = data.get("published_at")
+        if "published_at" in data:
+            if status == "published" and not date:
+                data["published_at"] = timezone.now()
+            if status == "scheduled" and (
+                not date
+                or (
+                    date <= timezone.now()
+                    and (
+                        "status" in self.changed_data
+                        or "published_at" in self.changed_data
+                    )
+                )
+            ):
+                self.add_error(
+                    "published_at",
+                    f"Choose a future date and time in {timezone.get_current_timezone_name()} or select Published to publish now.",
+                )
+        return data
+
+    def _post_clean(self):
+        rows = getattr(self.instance, "_editor_formset", None)
+        if rows is not None and rows.is_valid():
+            # Project only submitted edits. Rows added by other operations may
+            # be absent from a stale form and must stay in the final set.
+            edits = [
+                row.instance
+                for row in rows.forms
+                if row.cleaned_data and not row.cleaned_data.get("DELETE")
+            ]
+            seen = {row.instance.pk for row in rows.forms if row.instance.pk}
+            if self.instance.pk:
+                edits += list(
+                    self.instance.post_assets.exclude(pk__in=seen).select_related(
+                        "asset"
+                    )
+                )
+            self.instance._editor_assets = edits
+        super()._post_clean()
+        if rows is not None and rows.is_valid() and "content_markdown" in self.errors:
+            issues = " ".join(self.errors["content_markdown"])
+            for row in rows.forms:
+                alias = row.initial.get("alias")
+                if alias and f"@{alias}" in issues:
+                    rows._non_form_errors.append(
+                        f"Attachment {int(row.prefix.rsplit('-', 1)[-1]) + 1} (@{alias}) is still referenced. Update the text or keep the alias."
+                    )
+
+
+class ScheduleFilter(admin.SimpleListFilter):
+    parameter_name = "schedule"
+    title = "Publication queue"
+
+    def lookups(self, request, model_admin):
+        return (
+            ("upcoming", "Scheduled"),
+            ("blocked", "Blocked"),
+            ("overdue", "Overdue"),
+        )
+
+    def queryset(self, request, queryset):
+        if self.value() in {"upcoming", "blocked", "overdue"}:
+            return Post.schedule_queue(
+                queryset, self.value(), SiteSettings.load().enable_scheduled_publishing
+            )
+        return queryset
+
+
 @admin.register(Post)
 class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
+    form = ArticleForm
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        form = super().get_form(request, obj, change, **kwargs)
+        form.can_restore = self.has_restore_permission(request)
+        form.duplicate_slug = getattr(request, "duplicate_slug", False)
+        return form
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except IntegrityError as exc:
+            name = getattr(getattr(exc.__cause__, "diag", None), "constraint_name", "")
+            if not name or not name.startswith("engine_post_slug_"):
+                raise
+            # Django's transaction has rolled back. Rebind the original POST.
+            request.duplicate_slug = True
+            return super().changeform_view(request, object_id, form_url, extra_context)
+
     inlines = [
         PostAssetInline,
         PostCitationInline,
@@ -727,16 +877,15 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         "post_title_with_status",
         "author",
         "status_badge",
-        "completion_status_badge",
         "visibility_badge",
-        "featured_pinned_indicators",
-        "show_toc",
         "published_at",
-        "stats_compact",
+        "last_edit",
     )
 
     list_filter = (
+        TrashFilter,
         EditorialFilter,
+        ScheduleFilter,
         "render_pending",
         "research_review",
         "status",
@@ -745,7 +894,6 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         "is_featured",
         "is_pinned",
         "show_toc",
-        "is_deleted",
         "published_at",
         "created_at",
         "updated_at",
@@ -800,6 +948,8 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         "like_count",
         # Audit
         "version",
+        "scheduled_by",
+        "automatic_publication",
         "published_by",
         "last_edited_by",
         "created_at",
@@ -808,6 +958,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
     )
 
     actions = (
+        "retry_schedule",
         "publish_selected",
         "unpublish_selected",
         "feature_selected",
@@ -819,6 +970,15 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         "restore_selected",
         "export_posts_csv",
     )
+
+    def render_change_form(
+        self, request, context, add=False, change=False, form_url="", obj=None
+    ):
+        if obj and obj.status == Post.Status.SCHEDULED:
+            context["schedule_summary"] = obj.schedule_summary(
+                SiteSettings.load().enable_scheduled_publishing
+            )
+        return super().render_change_form(request, context, add, change, form_url, obj)
 
     def get_changeform_initial_data(self, request):
         initial = super().get_changeform_initial_data(request)
@@ -838,6 +998,13 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         from django.contrib.admin.widgets import AdminTextareaWidget
 
         # Make text fields full-width with better editing experience
+        if db_field.name in {"published_at", "is_pinned", "pin_order", "is_featured"}:
+            kwargs["help_text"] = {
+                "published_at": f"Use {timezone.get_current_timezone_name()}. Leave blank with Published to publish now. Scheduled requires a future time.",
+                "is_pinned": "Pins the post in the default admin order. Public date-sorted lists and feeds ignore pinning.",
+                "pin_order": "Lower numbers come first within the admin list.",
+                "is_featured": "Adds a marker on post and series lists and includes eligible posts in the featured feed.",
+            }[db_field.name]
         if db_field.name == "content_markdown":
             import json as _json
 
@@ -977,18 +1144,14 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         elif db_field.name == "hero_image_url":
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
             formfield.help_text = (
-                "Primary featured image for cards / hero banner. If blank, the "
-                "first image attached to this post is used; if there are no "
+                "Social and feed fallback after the Open Graph override. If blank, the "
+                "first eligible image attached to this post is used; if there are no "
                 "attached images, the site's default OG image is used."
             )
             return formfield
         elif db_field.name == "og_image_url":
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
-            formfield.help_text = (
-                "Open Graph override — only set this if you want a different "
-                "image for social sharing than the hero image. Leave blank to "
-                "reuse <em>hero_image_url</em>."
-            )
+            formfield.help_text = "Overrides the social and feed image. Leave blank to use the image in Presentation or the first eligible image."
             return formfield
         elif db_field.name == "canonical_url":
             formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
@@ -1120,7 +1283,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
                         | Q(asset__title__icontains=q)
                     )
                 for pa in pa_qs.order_by("order")[:20]:
-                    if not pa.alias or not pa.asset:
+                    if not pa.alias or not pa.asset or not pa.asset.is_available:
                         continue
                     ref_key = pa.alias
                     if ref_key in seen:
@@ -1139,9 +1302,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
                 pass
 
         # Then global asset keys.
-        asset_qs = Asset.objects.filter(
-            is_deleted=False, status="ready"
-        ).prefetch_related("renditions")
+        asset_qs = Asset.available().prefetch_related("renditions")
         if q:
             asset_qs = asset_qs.filter(Q(key__icontains=q) | Q(title__icontains=q))
         for a in asset_qs.order_by("key")[: 20 - len(results)]:
@@ -1160,14 +1321,35 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
 
         return JsonResponse({"results": results})
 
+    @staticmethod
+    @transaction.atomic
+    def _link_media(owner_type, object_id, asset):
+        from engine.models import Page, PageAsset
+
+        model, relation = (
+            (Page, PageAsset) if owner_type == "page" else (Post, PostAsset)
+        )
+        owner = model.objects.select_for_update().get(pk=int(object_id))
+        protected = (
+            owner.is_active
+            if owner_type == "page"
+            else owner.status in {"published", "scheduled"}
+        )
+        params = {owner_type: owner, "asset": asset}
+        if protected or hasattr(owner, "working_copy"):
+            return relation.objects.filter(**params).first()
+        return relation.objects.filter(**params).first() or relation.objects.create(
+            **params
+        )
+
     def upload_asset_view(self, request):
         """Create an Asset from an editor-uploaded file, no page reload.
 
         Backs paste/drop upload in the markdown editor: the file becomes a
         ready Asset immediately (the normal save pipeline handles key
         generation, metadata, and renditions), and when ``object_id`` names a
-        saved post/page the asset is also attached so it appears in the
-        attachment inline on next load. The returned ``markdown`` snippet is
+        protected owner the editor stages the attachment in the form.
+        Unpublished drafts can attach directly. The returned ``markdown`` snippet is
         what the editor inserts at the cursor; the ``@asset:key`` reference
         resolves globally, so no attachment or post save is required first.
 
@@ -1181,7 +1363,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         from django.http import JsonResponse
 
         from engine.api.views import get_asset_type, validate_file_size
-        from engine.models import Asset, Page, PageAsset, PostAsset
+        from engine.models import Asset
 
         if request.method != "POST":
             return JsonResponse({"error": "POST required"}, status=405)
@@ -1214,30 +1396,27 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         if not title:
             title = os.path.splitext(os.path.basename(uploaded.name))[0][:255]
 
+        if len(title) > Asset._meta.get_field("title").max_length:
+            return JsonResponse(
+                {"error": "Use a media title of 255 characters or fewer."}, status=400
+            )
         asset = Asset.objects.create(
             file=uploaded,
             title=title,
             uploaded_by=request.user,
         )
 
-        # Attach to the owning post/page when it already exists, so the asset
-        # shows up in the attachment inline; a missing/unsaved owner is fine —
-        # the global @asset:key reference works without it.
+        # The global key also works for a new owner without a database ID.
         owner_type = request.POST.get("owner_type") or "post"
         if owner_type not in {"post", "page"}:
             owner_type = "post"
         object_id = request.POST.get("object_id") or ""
-        attached = False
+        attached = staged = False
         if object_id:
             try:
-                if owner_type == "page":
-                    owner = Page.objects.get(pk=int(object_id))
-                    PageAsset.objects.get_or_create(page=owner, asset=asset)
-                else:
-                    owner = Post.objects.get(pk=int(object_id))
-                    PostAsset.objects.get_or_create(post=owner, asset=asset)
-                attached = True
-            except ValueError, TypeError, Post.DoesNotExist, Page.DoesNotExist:
+                attached = self._link_media(owner_type, object_id, asset) is not None
+                staged = not attached
+            except ValueError, TypeError, ObjectDoesNotExist:
                 pass
 
         reference = f"@asset:{asset.key}"
@@ -1248,10 +1427,9 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
 
         return JsonResponse(
             {
-                "key": asset.key,
-                "asset_type": asset.asset_type,
-                "title": asset.title,
+                **self._asset_info_payload(asset, None),
                 "attached": attached,
+                "staged": staged,
                 "markdown": markdown,
             }
         )
@@ -1287,12 +1465,12 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             except ValueError, TypeError:
                 content_row = None
             if content_row:
+                if not content_row.asset.is_available:
+                    return None, None
                 asset = content_row.asset
 
         if asset is None:
-            asset = Asset.objects.filter(
-                key=key, is_deleted=False, status="ready"
-            ).first()
+            asset = Asset.available().filter(key=key).first()
 
         if asset is not None and content_row is None and object_id:
             try:
@@ -1320,6 +1498,8 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             caption = content_row.custom_caption or caption
         return {
             "key": asset.key,
+            "asset_id": asset.pk,
+            "unavailable": not asset.is_available,
             "alias": (content_row.alias if content_row else "") or "",
             "title": asset.title,
             "asset_type": asset.asset_type,
@@ -1413,9 +1593,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             except ValueError, TypeError:
                 pass
 
-        library_qs = Asset.objects.filter(
-            is_deleted=False, status="ready"
-        ).prefetch_related("renditions")
+        library_qs = Asset.available().prefetch_related("renditions")
         if q:
             library_qs = library_qs.filter(Q(key__icontains=q) | Q(title__icontains=q))
         if type_filter:
@@ -1461,10 +1639,10 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             title = request.POST["title"].strip()
             if not title:
                 return JsonResponse({"error": "Title cannot be empty"}, status=400)
-            asset.title = title[:255]
+            asset.title = title
             update_fields.append("title")
         if "alt_text" in request.POST:
-            asset.alt_text = request.POST["alt_text"].strip()[:255]
+            asset.alt_text = request.POST["alt_text"].strip()
             update_fields.append("alt_text")
         if "caption" in request.POST:
             asset.caption = request.POST["caption"].strip()
@@ -1492,6 +1670,18 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         if not update_fields:
             return JsonResponse({"error": "No fields to update"}, status=400)
 
+        try:
+            for field in update_fields:
+                asset._meta.get_field(field).clean(getattr(asset, field), asset)
+            if (
+                "alt_text" in update_fields
+                and asset.asset_type == "image"
+                and asset.status == "ready"
+                and not asset.alt_text
+            ):
+                raise ValidationError("Alternative text is required for ready images.")
+        except ValidationError as exc:
+            return JsonResponse({"error": " ".join(exc.messages)}, status=400)
         asset.save(update_fields=update_fields + ["updated_at"])
         return JsonResponse(self._asset_info_payload(asset, None))
 
@@ -1502,7 +1692,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         """
         from django.http import JsonResponse
 
-        from engine.models import Asset, Page, PageAsset, PostAsset
+        from engine.models import Asset
 
         if request.method != "POST":
             return JsonResponse({"error": "POST required"}, status=405)
@@ -1510,7 +1700,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             return JsonResponse({"error": "Forbidden"}, status=403)
 
         key = (request.POST.get("key") or "").strip()
-        asset = Asset.objects.filter(key=key, is_deleted=False).first()
+        asset = Asset.available().filter(key=key).first()
         if asset is None:
             return JsonResponse({"error": "Unknown asset"}, status=404)
 
@@ -1519,16 +1709,65 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             owner_type = "post"
         object_id = request.POST.get("object_id") or ""
         try:
-            if owner_type == "page":
-                owner = Page.objects.get(pk=int(object_id))
-                row, _ = PageAsset.objects.get_or_create(page=owner, asset=asset)
-            else:
-                owner = Post.objects.get(pk=int(object_id))
-                row, _ = PostAsset.objects.get_or_create(post=owner, asset=asset)
-        except ValueError, TypeError, Post.DoesNotExist, Page.DoesNotExist:
+            row = self._link_media(owner_type, object_id, asset)
+        except ValueError, TypeError, ObjectDoesNotExist:
             return JsonResponse({"error": "Unknown owner"}, status=404)
+        return JsonResponse(
+            {**self._asset_info_payload(asset, row), "staged": row is None}
+        )
 
-        return JsonResponse(self._asset_info_payload(asset, row))
+    @staticmethod
+    def _preview_media(data, kind, owner):
+        from engine.models import Asset, PageAsset
+
+        prefix = kind + "_assets"
+        relation = getattr(owner, prefix, None)
+        saved = (
+            {row.pk: row for row in relation.select_related("asset")}
+            if relation
+            else {}
+        )
+        if f"{prefix}-TOTAL_FORMS" not in data:
+            return list(saved.values())
+        try:
+            count = min(int(data[f"{prefix}-TOTAL_FORMS"]), 1050)
+        except ValueError:
+            return list(saved.values())
+        rows = []
+        for i in range(count):
+            key = f"{prefix}-{i}-"
+            pk = data.get(key + "id", "")
+            if pk.isdecimal() and len(pk) < 20:
+                saved.pop(int(pk), None)
+            asset_id = data.get(key + "asset", "")
+            if (
+                data.get(key + "DELETE")
+                or not asset_id.isdecimal()
+                or len(asset_id) > 18
+            ):
+                continue
+            order = data.get(key + "order", "")
+            rows.append(
+                (
+                    int(asset_id),
+                    {
+                        "alias": data.get(key + "alias", "").strip(),
+                        "order": int(order)
+                        if order.isdecimal() and len(order) < 10
+                        else 0,
+                        "custom_alt_text": data.get(
+                            key + "custom_alt_text", ""
+                        ).strip(),
+                        "custom_caption": data.get(key + "custom_caption", "").strip(),
+                    },
+                )
+            )
+        assets = Asset.available().in_bulk([pk for pk, _ in rows])
+        cls = PostAsset if kind == "post" else PageAsset
+        preview = [
+            cls(asset=assets[pk], **fields) for pk, fields in rows if pk in assets
+        ]
+        return sorted([*saved.values(), *preview], key=lambda row: row.order)
 
     def lint_content_view(self, request):
         """Return CM6-compatible diagnostics for the submitted content.
@@ -1571,14 +1810,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             except ValueError, TypeError, ObjectDoesNotExist:
                 pass
 
-        relation = None
-        if owner is not None:
-            relation = getattr(owner, "page_assets", None) or getattr(
-                owner, "post_assets", None
-            )
-        content_assets = (
-            list(relation.select_related("asset").all()) if relation else []
-        )
+        content_assets = self._preview_media(request.POST, owner_type, owner)
         findings = lint_markdown(
             content,
             post_assets=content_assets,
@@ -1653,14 +1885,8 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         )
         if owner_type == "post":
             context["post"] = document
-        relation = None
-        if owner is not None:
-            relation = getattr(owner, "page_assets", None) or getattr(
-                owner, "post_assets", None
-            )
-        content_assets = (
-            list(relation.select_related("asset").all()) if relation else []
-        )
+        content_assets = self._preview_media(request.POST, owner_type, owner)
+        document._editor_assets = content_assets
         findings = lint_markdown(
             content,
             post_assets=content_assets,
@@ -1675,8 +1901,19 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
 
         from django.core.cache import cache as render_cache
 
+        media_signature = [
+            (
+                row.asset_id,
+                row.asset.updated_at,
+                row.alias,
+                row.order,
+                row.custom_alt_text,
+                row.custom_caption,
+            )
+            for row in content_assets
+        ]
         digest = hashlib.sha256(
-            f"mathml:{owner_type}:{object_id}:{can_read}:{document.updated_at}:{getattr(owner, 'render_generation', 0)}:{document.first_line_caps}:{document.dropcap_style}:{getattr(document, 'citation_style', '')}:{content}".encode()
+            f"mathml:{media_signature}:{owner_type}:{object_id}:{can_read}:{document.updated_at}:{getattr(owner, 'render_generation', 0)}:{document.first_line_caps}:{document.dropcap_style}:{getattr(document, 'citation_style', '')}:{content}".encode()
         ).hexdigest()
         cache_key = f"admin-preview:{digest}"
         cached = render_cache.get(cache_key)
@@ -1696,7 +1933,20 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         iframe_doc = preview_document(
             document, metadata, rendered, citations, request.POST.get("theme")
         )
-        return JsonResponse({"ok": True, "html": iframe_doc, "lint": lint_items})
+        image = ""
+        if owner_type == "post" and request.POST.get("editor_preview") == "1":
+            image = (
+                document.get_og_image_url()
+                if document.pk
+                or content_assets
+                or document.hero_image_url
+                or document.og_image_url
+                else ""
+            )
+            image = image or SiteSettings.load().default_og_image_url
+        return JsonResponse(
+            {"ok": True, "html": iframe_doc, "lint": lint_items, "social_image": image}
+        )
 
     def revision_diff_view(self, request, post_id, revision_id):
         post = get_object_or_404(Post.all_objects, pk=post_id)
@@ -1792,7 +2042,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             return HttpResponseRedirect(
                 reverse("admin:engine_post_change", args=[post.pk])
             )
-        if post.status == Post.Status.PUBLISHED:
+        if post.status in (Post.Status.PUBLISHED, Post.Status.SCHEDULED):
             PostWorkingCopy.objects.create(
                 post=post,
                 editor=request.user,
@@ -1914,13 +2164,9 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
                     ("show_toc", "first_line_caps"),
                     ("dropcap_style", "citation_style"),
                     ("certainty", "importance"),
-                    ("allow_comments", "rating"),
                 ),
                 "classes": ["collapse"],
-                "description": (
-                    "Per-post rendering toggles, editorial ratings, and "
-                    "comment allowance."
-                ),
+                "description": ("Reading settings and editorial assessments."),
             },
         ),
         (
@@ -1957,6 +2203,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
             {
                 "fields": (
                     ("version",),
+                    ("scheduled_by", "automatic_publication"),
                     ("published_by", "last_edited_by"),
                     ("created_at", "updated_at"),
                 ),
@@ -1968,80 +2215,60 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
                 ),
             },
         ),
-        (
-            "System",
-            {
-                "fields": (("is_deleted", "deleted_at"),),
-                "classes": ["collapse"],
-                "description": "Soft-delete state.",
-            },
-        ),
     )
 
     @admin.display(description="Post", ordering="title")
     def post_title_with_status(self, obj):
-        """Display post title with visual indicators."""
+        if obj.is_deleted:
+            return format_html("{} · In trash", obj.title)
+        labels = []
+        if obj.has_copy:
+            labels.append("Working copy")
+        if obj._failed:
+            labels.append("Render failed")
+        elif obj.render_pending:
+            labels.append("Render pending")
+        if obj.is_featured:
+            labels.append("Featured")
+        if obj.is_pinned:
+            labels.append(f"Pin {obj.pin_order}")
+        if not labels:
+            return obj.title
         return format_html(
-            "<strong>{}</strong>{}",
-            obj.title,
-            " · Trashed"
-            if obj.is_deleted
-            else " · Working copy"
-            if getattr(obj, "has_copy", False)
-            else "",
+            '{}<span class="list-detail">{}</span>', obj.title, " · ".join(labels)
         )
 
     def get_queryset(self, request):
-        from django.db.models import Exists, OuterRef
+        from django.db.models import F, Q
 
         return (
             super()
             .get_queryset(request)
             .annotate(
-                has_copy=Exists(PostWorkingCopy.objects.filter(post_id=OuterRef("pk")))
+                _failed=Q(render_failure__generation=F("render_generation")),
             )
         )
 
     @admin.display(description="Status", ordering="status")
     def status_badge(self, obj):
+        if obj.status == "scheduled":
+            summary = obj.schedule_summary(
+                SiteSettings.load().enable_scheduled_publishing
+            )
+            if obj.schedule_attempt:
+                return format_html(
+                    '{}<span class="list-detail">Last attempt {}</span>',
+                    summary,
+                    timezone.localtime(obj.schedule_attempt).strftime(
+                        "%b %d, %H:%M %Z"
+                    ),
+                )
+            return summary
         return format_html('<span class="mk-pill">{}</span>', obj.get_status_display())
 
-    @admin.display(description="Completion", ordering="completion_status")
-    def completion_status_badge(self, obj):
-        return obj.get_completion_status_display()
-
-    @admin.display(description="Visibility", ordering="visibility")
+    @admin.display(description="Audience", ordering="visibility")
     def visibility_badge(self, obj):
         return obj.get_visibility_display()
-
-    @admin.display(description="Features")
-    def featured_pinned_indicators(self, obj):
-        """Show featured/pinned indicators."""
-        badges = []
-        if obj.is_featured:
-            badges.append('<span class="mk-pill mk-pill-featured">Featured</span>')
-        if obj.is_pinned:
-            badges.append(
-                f'<span class="mk-pill mk-pill-pin">Pin {obj.pin_order}</span>'
-            )
-        if not badges:
-            return mark_safe('<span class="mk-muted">—</span>')
-        return mark_safe(" ".join(badges))
-
-    @admin.display(description="Stats")
-    def stats_compact(self, obj):
-        """Display compact statistics."""
-        return format_html(
-            '<div class="mk-stats-compact">'
-            "<div>{} views · {} comments · {} likes</div>"
-            "<div>{} min | {} words</div>"
-            "</div>",
-            obj.view_count,
-            obj.comment_count,
-            obj.like_count,
-            obj.reading_time_minutes,
-            obj.word_count,
-        )
 
     @admin.display(description="Markdown reference")
     def markdown_cheatsheet(self, obj=None):
@@ -2254,12 +2481,20 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         # Auto-stamp audit provenance so authors can't forget.
         obj.last_edited_by = request.user
         obj._editorial_note = request.POST.get("_editorial_note", "").strip()[:500]
-        if obj.status == Post.Status.PUBLISHED and not obj.published_by:
+        if obj.status == Post.Status.SCHEDULED:
+            if not change or {"status", "published_at"} & set(form.changed_data):
+                obj.scheduled_by = request.user
+                obj.schedule_attempt = None
+            obj.schedule_problem = ""
+        if (
+            obj.status == Post.Status.PUBLISHED
+            and not obj.published_by
+            and not obj.automatic_publication
+            and (not change or "status" in form.changed_data)
+        ):
             obj.published_by = request.user
 
         super().save_model(request, obj, form, change)
-        for level, msg in self._collect_content_lint_messages(obj):
-            self.message_user(request, msg, level=level)
 
     def save_related(self, request, form, formsets, change):
         """
@@ -2270,10 +2505,14 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
         """
         super().save_related(request, form, formsets, change)
 
+        form.instance.__dict__.pop("_editor_assets", None)
+        for level, msg in self._collect_content_lint_messages(form.instance):
+            self.message_user(request, msg, level=level)
+
         def _formset_touched(fs):
             if fs.model is PostCitation:
                 return bool(fs.changed_objects)
-            if fs.model is PostFurtherReading:
+            if fs.model in (PostAsset, PostFurtherReading):
                 return bool(fs.new_objects or fs.changed_objects or fs.deleted_objects)
             return False
 
@@ -2284,13 +2523,32 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
 
         request_render(form.instance.pk, clear=True)
 
+    @admin.action(
+        permissions=["change"], description="Retry due schedules after checks"
+    )
+    def retry_schedule(self, request, queryset):
+        from engine.tasks import publish_scheduled_posts
+
+        ids = list(
+            queryset.filter(
+                status="scheduled", published_at__lte=timezone.now(), is_deleted=False
+            ).values_list("pk", flat=True)
+        )
+        result = publish_scheduled_posts.run(post_ids=ids)
+        if result.get("skipped"):
+            self.message_user(request, result["reason"], messages.WARNING)
+            return
+        self.message_user(
+            request,
+            f"Published {result['published']} due posts. {result['blocked']} blocked. Review the publication queue for details.",
+            messages.WARNING if result["blocked"] else messages.SUCCESS,
+        )
+
     @admin.action(permissions=["change"], description="Publish selected posts")
     def publish_selected(self, request, queryset):
         """Publish selected posts (go-live time + publisher via Post.publish)."""
         count = 0
-        for post in queryset:
-            from django.core.exceptions import ValidationError
-
+        for post in queryset.exclude(status="published"):
             try:
                 post.publish(by=request.user)
             except ValidationError as exc:
@@ -2306,19 +2564,25 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
     @admin.action(permissions=["change"], description="Unpublish selected posts")
     def unpublish_selected(self, request, queryset):
         """Unpublish selected posts."""
-        count = queryset.update(status="draft")
+        count = queryset.exclude(status="draft").update(
+            status="draft", updated_at=timezone.now()
+        )
         self.message_user(request, f"Unpublished {count} post(s).")
 
     @admin.action(permissions=["change"], description="Feature selected posts")
     def feature_selected(self, request, queryset):
         """Mark selected posts as featured."""
-        count = queryset.update(is_featured=True, updated_at=timezone.now())
+        count = queryset.filter(is_featured=False).update(
+            is_featured=True, updated_at=timezone.now()
+        )
         self.message_user(request, f"Featured {count} post(s).")
 
     @admin.action(permissions=["change"], description="Unfeature selected posts")
     def unfeature_selected(self, request, queryset):
         """Remove featured status from selected posts."""
-        count = queryset.update(is_featured=False, updated_at=timezone.now())
+        count = queryset.filter(is_featured=True).update(
+            is_featured=False, updated_at=timezone.now()
+        )
         self.message_user(request, f"Unfeatured {count} post(s).")
 
     @admin.action(
@@ -2428,10 +2692,7 @@ class PostAdmin(WorkingCopyMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
 
             # Resolve to real Assets in one query.
             found_assets = {
-                a.key: a
-                for a in Asset.objects.filter(
-                    key__in=candidate_keys, is_deleted=False, status="ready"
-                )
+                a.key: a for a in Asset.available().filter(key__in=candidate_keys)
             }
 
             # Figure out a starting order offset so we don't collide.
@@ -2544,15 +2805,13 @@ class InternalLinkAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     """
 
     list_display = (
-        "link_display",
+        "from_post",
+        "to_post",
         "link_count",
-        "link_type_badge",
-        "created_at",
+        "updated_at",
     )
-    list_filter = (
-        "created_at",
-        "is_deleted",
-    )
+    list_display_links = ("link_count",)
+    list_filter = ("updated_at", "created_at")
     search_fields = (
         "source_post__title",
         "source_post__slug",
@@ -2566,8 +2825,6 @@ class InternalLinkAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
         "link_count",
         "created_at",
         "updated_at",
-        "is_deleted",
-        "deleted_at",
     )
     list_per_page = 100
 
@@ -2589,31 +2846,15 @@ class InternalLinkAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
                 "classes": ["collapse"],
             },
         ),
-        (
-            "System",
-            {
-                "fields": (("is_deleted", "deleted_at"),),
-                "classes": ["collapse"],
-            },
-        ),
     )
 
-    @admin.display(description="Link", ordering="source_post__title")
-    def link_display(self, obj):
-        """Display the link relationship."""
-        return format_html(
-            "{} → {}",
-            admin_change_link(obj.source_post, obj.source_post.title[:40]),
-            admin_change_link(obj.target_post, obj.target_post.title[:40]),
-        )
+    @admin.display(description="From", ordering="source_post__title")
+    def from_post(self, obj):
+        return admin_change_link(obj.source_post)
 
-    @admin.display(description="Type")
-    def link_type_badge(self, obj):
-        """Display link direction."""
-        return mark_safe(
-            '<span style="background: #e7f3ff; color: #004085; padding: 4px 8px; '
-            'border-radius: 4px; font-size: 10px; font-weight: 500;">Internal Link</span>'
-        )
+    @admin.display(description="To", ordering="target_post__title")
+    def to_post(self, obj):
+        return admin_change_link(obj.target_post)
 
 
 # --------------------------

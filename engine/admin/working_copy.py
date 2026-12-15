@@ -1,16 +1,22 @@
 """Shared form state for published posts and active pages."""
 
+import json
+
+from django.contrib import admin
 from django.contrib.admin.exceptions import DisallowedModelAdminToField
 from django.contrib.admin.options import TO_FIELD_VAR
 from django.contrib.admin.utils import unquote
 from django.core.exceptions import BadRequest, PermissionDenied
 from django.db import transaction
+from django.db.models import Q
+from django.db.models.functions import Greatest
 from django.http import HttpResponseRedirect, QueryDict
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 
 from engine.models import Page, Post, PostWorkingCopy
+from engine.models.post import DiscardedCopy
 
 from .recovery import RecoveryMixin
 
@@ -43,6 +49,20 @@ class WorkingCopyMixin(RecoveryMixin):
 
     working_model = PostWorkingCopy
     body_field = "content_markdown"
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                _last_edit=Greatest("updated_at", "working_copy__updated_at"),
+                has_copy=Q(working_copy__isnull=False),
+            )
+        )
+
+    @admin.display(description="Last edited", ordering="_last_edit")
+    def last_edit(self, obj):
+        return obj._last_edit
 
     def render_change_form(
         self, request, context, add=False, change=False, form_url="", obj=None
@@ -110,6 +130,26 @@ class WorkingCopyMixin(RecoveryMixin):
             "desk_conflict": conflict,
             "desk_original": getattr(post, "status", ""),
         }
+        backups = DiscardedCopy.objects.filter(**{self.opts.model_name: post})
+        if conflict:
+            context["copy_export"] = json.dumps(
+                copy.fields, ensure_ascii=False, indent=2
+            )
+        if not copy:
+            backup = backups.first()
+            if backup:
+                context["backup"] = backup
+                context["backup_fields"] = json.dumps(
+                    backup.fields, ensure_ascii=False, indent=2
+                )
+                if (
+                    not writing
+                    and request.GET.get("resume_copy") == backup.updated_at.isoformat()
+                    and backup.base == live_version(post)
+                ):
+                    request.desk_values = form_data(backup)
+                    context["backup_resumed"] = True
+                context["backup_current"] = backup.base == live_version(post)
         if writing:
             if "_saveasnew" in request.POST or not {
                 "title",
@@ -122,13 +162,16 @@ class WorkingCopyMixin(RecoveryMixin):
                 request.desk_stale = True
                 context["desk_version"] = request.POST.get("_desk_version", "")
             elif protected:
-                if "_discard_copy" in request.POST and copy:
-                    self.clear_recovery(request, post)
+                if request.POST.get("_discard_copy") == "1" and copy:
+                    DiscardedCopy.objects.update_or_create(
+                        **{self.opts.model_name: post},
+                        defaults={"base": copy.base, "fields": copy.fields},
+                    )
                     copy.delete()
                     self.log_change(request, post, "Discarded a working copy.")
                     self.message_user(
                         request,
-                        "Working copy discarded. The saved version is unchanged.",
+                        "Working copy discarded. The saved version is unchanged. The latest discarded copy is available in recovery.",
                     )
                     return self.editor_redirect(request, request.path)
                 if conflict:

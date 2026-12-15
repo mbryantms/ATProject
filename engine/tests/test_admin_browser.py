@@ -11,12 +11,17 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from engine.admin.working_copy import live_version
 from engine.models import (
     Asset,
     AssetMetadata,
     AssetRendition,
+    Page,
+    PageWorkingCopy,
     Post,
+    PostCitation,
     PostSimilarity,
+    PostWorkingCopy,
     Source,
 )
 
@@ -48,12 +53,33 @@ class AdminBrowserTests(StaticLiveServerTestCase):
             status="published",
             published_at=timezone.now(),
         )
-        Source.objects.create(
+        PostWorkingCopy.objects.create(
+            post=post,
+            editor=user,
+            base=live_version(post),
+            fields={"content_markdown": [post.content_markdown + " draft"]},
+        )
+        page = Page.objects.create(
+            title="About", slug="about", content="Current edition", is_active=True
+        )
+        PageWorkingCopy.objects.create(
+            page=page,
+            editor=user,
+            base=live_version(page),
+            fields={
+                "title": ["About draft"],
+                "content": ["Draft content"],
+                "slug": ["about"],
+                "is_active": ["on"],
+            },
+        )
+        source = Source.objects.create(
             citation_key="survey2025",
             title="Survey of the river",
             authors=[{"family": "Rivera"}],
             issued_date={"date-parts": [[2025]]},
         )
+        PostCitation.objects.create(post=post, source=source, position=1)
         related = Post.objects.create(
             author=user,
             title="Related study of historical river crossings and transportation routes",
@@ -113,10 +139,19 @@ class AdminBrowserTests(StaticLiveServerTestCase):
                     **os.environ,
                     "ADMIN_TEST_URL": self.live_server_url
                     + reverse("admin:engine_post_change", args=[post.pk]),
+                    "ADMIN_TEST_PAGE": reverse(
+                        "admin:engine_page_change", args=[page.pk]
+                    ),
                     "ADMIN_TEST_SESSION": self.client.cookies[
                         settings.SESSION_COOKIE_NAME
                     ].value,
                 },
             )
+            post.refresh_from_db()
+            page.refresh_from_db()
+            self.assertEqual(post.title, "Review the river")
+            self.assertEqual(page.content, "Current edition")
+            self.assertTrue(PostWorkingCopy.objects.filter(post=post).exists())
+            self.assertTrue(PageWorkingCopy.objects.filter(page=page).exists())
         finally:
             self.client.logout()

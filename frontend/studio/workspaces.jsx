@@ -139,12 +139,12 @@ export function Presentation({ write }) {
         />
       </Section>
       <Section
-        title="Cover and placement"
+        title="Sharing and placement"
         wide
       >
         <Field
           name="hero_image_url"
-          label="Cover image URL"
+          label="Social and feed image URL"
         />
         <div className="st-grid">
           <Field
@@ -153,7 +153,7 @@ export function Presentation({ write }) {
           />
           <Field
             name="is_pinned"
-            label="Pin article"
+            label="Pin in admin"
           />
           <Field name="pin_order" />
         </div>
@@ -167,10 +167,6 @@ export function Presentation({ write }) {
         Browse or upload media
       </Button>
       <Attachments />
-      <Section title="Reader interaction">
-        <Field name="allow_comments" />
-        <Field name="rating" />
-      </Section>
     </>
   );
 }
@@ -191,14 +187,20 @@ export function History() {
       </Section>
       <Versions />
       <Section title="Publication record">
-        {['version', 'published_by', 'last_edited_by', 'created_at', 'updated_at'].map(
-          (name) => (
-            <Field
-              name={name}
-              key={name}
-            />
-          ),
-        )}
+        {[
+          'version',
+          'scheduled_by',
+          'automatic_publication',
+          'published_by',
+          'last_edited_by',
+          'created_at',
+          'updated_at',
+        ].map((name) => (
+          <Field
+            name={name}
+            key={name}
+          />
+        ))}
       </Section>
       <Section title="Article statistics">
         {[
@@ -213,13 +215,6 @@ export function History() {
             key={name}
           />
         ))}
-      </Section>
-      <Section title="Trash">
-        <Field
-          name="is_deleted"
-          label="Move to trash"
-        />
-        <Field name="deleted_at" />
       </Section>
     </>
   );
@@ -326,7 +321,10 @@ export function Inspector({ outcome, go }) {
               Schedule and expiration
               <ChevronRight size={14} />
             </summary>
-            <p className="st-help">All times use New York time.</p>
+            <p className="st-help">
+              All times use New York time. Select Published and leave the publication
+              time blank to publish now. Schedule for a future time.
+            </p>
             <Field
               name="published_at"
               label="Publication"

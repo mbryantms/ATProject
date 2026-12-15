@@ -1,5 +1,7 @@
 """Private autosaves are independent of the shared editorial working copy."""
 
+import json
+
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404, JsonResponse
@@ -56,6 +58,9 @@ class RecoveryMixin:
                     context.update(snapshot=snapshot, snapshot_token=token)
                     if snapshot.base != version:
                         context["outdated"] = True
+                        context["old_fields"] = json.dumps(
+                            snapshot.fields, ensure_ascii=False, indent=2
+                        )
                         context["old_body"] = form_data(snapshot).get(
                             self.body_field, ""
                         )

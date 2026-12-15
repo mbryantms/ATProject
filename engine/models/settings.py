@@ -1,5 +1,6 @@
 from django.core.cache import cache
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 
 from engine.markdown import dropcaps
 
@@ -91,22 +92,53 @@ class SiteSettings(models.Model):
     )
 
     class Meta:
+        permissions = (("view_operations", "Can view live worker status"),)
         verbose_name = "site settings"
         verbose_name_plural = "site settings"
 
     def __str__(self):
         return "Site Settings"
 
+    @property
+    def library_scope(self):
+        if not self.zotero_library_id:
+            return ""
+        return f"{self.zotero_library_type or 'user'}:{self.zotero_library_id}"
+
+    def check_library(self, previous):
+        from engine.models import Source, SyncRun
+
+        if not previous:
+            return
+        if (previous.zotero_library_id, previous.zotero_library_type or "user") == (
+            self.zotero_library_id,
+            self.zotero_library_type or "user",
+        ):
+            return
+        if (
+            previous.zotero_last_sync_version
+            or previous.zotero_last_sync_at
+            or Source.all_objects.exclude(zotero_key="").exists()
+            or SyncRun.objects.filter(finished__isnull=True).exists()
+        ):
+            raise ValidationError(
+                "This library has linked items or sync history. Use "
+                "Review library switch to change libraries. Rotate or remove the API key separately."
+            )
+
+    def clean(self):
+        super().clean()
+        self.check_library(type(self).objects.filter(pk=1).first())
+
+    @transaction.atomic
     def save(self, *args, **kwargs):
-        old_style = (
-            type(self)
-            .objects.filter(pk=1)
-            .values_list("default_citation_style", flat=True)
-            .first()
-        )
+        previous = type(self).objects.select_for_update().filter(pk=1).first()
+        self.check_library(previous)
+        old_style = previous.default_citation_style if previous else None
         self.pk = 1
         super().save(*args, **kwargs)
         cache.delete("site_settings")
+        transaction.on_commit(lambda: cache.delete("site_settings"))
         if old_style is not None and old_style != self.default_citation_style:
             from engine.models import Post
             from engine.render_queue import request_render

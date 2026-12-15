@@ -75,7 +75,7 @@ class EditorUploadTests(TestCase):
             PostAsset.objects.filter(post=self.post, asset__key=data["key"]).exists()
         )
 
-    def test_upload_attaches_to_page(self):
+    def test_upload_stages_for_active_page(self):
         resp = self.client.post(
             reverse(UPLOAD_URL),
             {
@@ -85,8 +85,9 @@ class EditorUploadTests(TestCase):
             },
         )
         data = resp.json()
-        self.assertTrue(data["attached"])
-        self.assertTrue(
+        self.assertFalse(data["attached"])
+        self.assertTrue(data["staged"])
+        self.assertFalse(
             PageAsset.objects.filter(page=self.page, asset__key=data["key"]).exists()
         )
 

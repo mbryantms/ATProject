@@ -252,11 +252,17 @@
 .object-tools a.mk-object-tool:hover {
   background: var(--object-tools-hover-bg, var(--close-button-hover-bg, #333));
 }
-.object-tools a.mk-object-tool--primary {
+body .object-tools a.mk-object-tool--primary:is(:link, :visited) {
   background: var(--button-bg);
+  color: var(--button-fg);
 }
-.object-tools a.mk-object-tool--primary:hover {
+body .object-tools a.mk-object-tool--primary:is(:hover, :focus-visible) {
   background: var(--button-hover-bg);
+  color: var(--button-fg);
+}
+body .object-tools a.mk-object-tool--primary:focus-visible {
+  outline: 2px solid var(--body-fg);
+  outline-offset: 3px;
 }
 
 /* Preview / media display (change page) */

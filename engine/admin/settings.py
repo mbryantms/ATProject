@@ -2,10 +2,15 @@ from django import forms
 from django.contrib import admin
 from django.shortcuts import render
 from django.urls import path, reverse
+from django.utils.decorators import method_decorator
+from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from django.views.decorators.debug import sensitive_post_parameters
 
 from engine.markdown import dropcaps
 from engine.models import SiteSettings
+
+from .library_switch import allowed, switch_library
 
 
 class SettingsForm(forms.ModelForm):
@@ -55,6 +60,13 @@ class SiteSettingsAdmin(admin.ModelAdmin):
         if self.has_change_permission(request, obj) or (
             obj is None and self.has_add_permission(request)
         ):
+            if allowed(request.user) and obj:
+                return [
+                    (name, {**opts, "fields": (*opts["fields"], "switch_link")})
+                    if name == "Zotero Integration"
+                    else (name, opts)
+                    for name, opts in self.fieldsets
+                ]
             return self.fieldsets
         return [
             (
@@ -77,7 +89,12 @@ class SiteSettingsAdmin(admin.ModelAdmin):
         js = ("js/admin-post-aux.js",)
         css = {"all": ("css/admin-common.css", "css/admin-post.css")}
 
-    list_display = ("__str__", "show_edit_buttons", "enable_scheduled_publishing")
+    list_display = ("site_name", "site_url", "scheduling", "zotero_last_sync_at")
+
+    @admin.display(description="Scheduled publishing")
+    def scheduling(self, obj):
+        return "Enabled" if obj.enable_scheduled_publishing else "Off"
+
     fieldsets = (
         (
             "Behavior",
@@ -130,14 +147,49 @@ class SiteSettingsAdmin(admin.ModelAdmin):
                     "zotero_last_sync_at",
                 ),
                 "classes": ("collapse",),
-                "description": "Configure Zotero sync. Get an API key at zotero.org/settings/keys.",
+                "description": "Get an API key at zotero.org/settings/keys. Use Review library switch to change an existing connection. This requires access to change both settings and sources. You can still rotate or remove the API key.",
             },
         ),
     )
-    readonly_fields = ("key_status", "zotero_last_sync_version", "zotero_last_sync_at")
+    readonly_fields = (
+        "switch_link",
+        "key_status",
+        "zotero_last_sync_version",
+        "zotero_last_sync_at",
+    )
+
+    @admin.display(description="Change library")
+    def switch_link(self, obj):
+        return format_html(
+            '<a href="{}">Review library switch</a>',
+            reverse("admin:engine_switch_library"),
+        )
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj and obj.zotero_library_id:
+            return (*self.readonly_fields, "zotero_library_type", "zotero_library_id")
+        return self.readonly_fields
+
+    @method_decorator(sensitive_post_parameters("replacement_key"))
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
+    def save_model(self, request, obj, form, change):
+        # A settings form may have been open while an incremental job completed.
+        if change:
+            current = SiteSettings.objects.select_for_update().get(pk=obj.pk)
+            obj.zotero_last_sync_version = current.zotero_last_sync_version
+            obj.zotero_last_sync_at = current.zotero_last_sync_at
+        super().save_model(request, obj, form, change)
 
     def get_urls(self):
         custom = [
+            path(
+                "switch-library/",
+                self.admin_site.admin_view(switch_library),
+                {"model_admin": self},
+                name="engine_switch_library",
+            ),
             path(
                 "dropcap-gallery/",
                 self.admin_site.admin_view(self.dropcap_gallery_view),

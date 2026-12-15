@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
     soft_time_limit=1800,
     time_limit=1860,
 )
-def sync_zotero_library(self, full: bool = False):
+def sync_zotero_library(self, full: bool = False, expected_library=None):
     """
     Sync sources from Zotero library.
 
@@ -28,7 +28,7 @@ def sync_zotero_library(self, full: bool = False):
     from engine.bibliography.zotero_sync import sync_zotero_library as do_sync
 
     try:
-        stats = do_sync(full=full)
+        stats = do_sync(full=full, expected_library=expected_library)
         logger.info("Zotero sync complete: %s", stats)
         return {"success": not stats.get("errors"), **stats}
     except Exception as e:
@@ -241,20 +241,25 @@ def check_source_urls_for_ids(self, source_ids):
 def resync_zotero_sources(self, source_ids):
     """Re-import a specific set of sources from Zotero (admin bulk action)."""
     from engine.bibliography.zotero_sync import (
+        _download_attachments,
         get_zotero_client,
         import_existing,
         track_sync,
     )
-    from engine.models import Source
+    from engine.models import SiteSettings, Source
 
     with track_sync("Selected sources") as stats:
         stats.update(updated=0, errors=0, conflicts=0)
         try:
-            zot = get_zotero_client()
+            settings = SiteSettings.objects.get(pk=1)
+            zot = get_zotero_client(settings)
         except ValueError:
             stats["errors"] += 1
             return {"success": False, **stats}
         for source in Source.objects.filter(pk__in=source_ids).exclude(zotero_key=""):
+            if source.zotero_library != settings.library_scope:
+                stats["inactive_library"] = stats.get("inactive_library", 0) + 1
+                continue
             try:
                 items = zot.item(source.zotero_key, format="csljson")
                 if isinstance(items, dict) and "items" in items:
@@ -262,7 +267,9 @@ def resync_zotero_sources(self, source_ids):
                 item = items if isinstance(items, dict) else items[0]
                 if not item or not item.get("title"):
                     raise ValueError("Missing item metadata")
-                import_existing(source, item, stats)
+                updated = import_existing(source, item, stats)
+                if updated:
+                    _download_attachments(zot, updated, stats)
             except Exception:
                 stats["errors"] += 1
                 logger.exception("Zotero re-import failed for source %s", source.pk)

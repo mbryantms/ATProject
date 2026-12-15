@@ -19,14 +19,15 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Case, Count, F, Prefetch, Value, When
+from django.db.models import Count, F, Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import render
-from django.urls import path
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
+from engine.media_refresh import refresh_assets
 from engine.models import (
     Asset,
     AssetCollection,
@@ -40,7 +41,7 @@ from engine.models import (
 
 from .display import admin_change_link, muted
 from .media_cleanup import candidates, cleanup, fingerprint, run_admin_cleanup, size_of
-from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin
+from .mixins import ReadOnlyAdminMixin, SoftDeleteAdminMixin, TrashFilter
 from .operations import QualityFilter, media_usage, quality
 
 
@@ -89,11 +90,21 @@ class BulkEditAssetsForm(forms.Form):
     license = forms.CharField(required=False, max_length=100)
     status = forms.ChoiceField(
         required=False,
-        choices=[("", "— leave unchanged —")] + list(Asset.Status.choices),
+        choices=[
+            ("", "— leave unchanged —"),
+            ("ready", "Ready for Use"),
+            ("archived", "Archived"),
+        ],
     )
     is_public = forms.ChoiceField(
         required=False,
-        choices=[("", "— leave unchanged —"), ("1", "Public"), ("0", "Not public")],
+        label="Allow embedding",
+        help_text="Media URLs remain public. Store private files under Sources.",
+        choices=[
+            ("", "— leave unchanged —"),
+            ("1", "Allow embedding"),
+            ("0", "Exclude from embeds"),
+        ],
     )
     asset_folder = forms.ModelChoiceField(
         queryset=AssetFolder.objects.all().order_by("path"),
@@ -338,31 +349,27 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     # Add custom button to changelist
     change_list_template = "admin/engine/asset_changelist.html"
 
-    # Compressed list view with expandable details
     list_display = [
         "asset_title_with_preview",
-        "asset_type_badge",
-        "key_display",
-        "folder_badge",
-        "collection_badge",
         "status_badge",
-        "file_info_compact",
+        "media_review",
+        "folder_badge",
         "usage_indicator",
         "markdown_key_compact",
     ]
 
-    # Make the title column expandable
+    search_help_text = "Attachments include posts and pages. Run the usage report to find direct references too."
     list_display_links = ["asset_title_with_preview"]
 
     list_filter = [
+        TrashFilter,
         QualityFilter,
         "asset_type",
         "status",
         "asset_folder",
+        "collections",
         "asset_tags",
-        "is_public",
         "created_at",
-        "is_deleted",
         "uploaded_by",
         "last_accessed",
     ]
@@ -391,6 +398,10 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         queryset, may_have_duplicates = super().get_search_results(
             request, queryset, search_term
         )
+        if "_popup" in request.GET or (
+            request.resolver_match and request.resolver_match.url_name == "autocomplete"
+        ):
+            queryset = queryset.filter(pk__in=Asset.available().values("pk"))
         return queryset, may_have_duplicates
 
     # ------------------------------------------------------------------
@@ -476,7 +487,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     ("key", "key_preview"),
                 ],
                 "classes": [],
-                "description": "Core info. Leave the key blank to auto-generate it from the title.",
+                "description": "Media URLs are public. Use Sources for private files. Leave a new key blank to generate it. To replace an original, upload a new asset, review Usage and update the references before archiving this version.",
             },
         ),
         (
@@ -497,10 +508,10 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 "fields": [
                     "asset_folder",
                     "asset_tags",
-                    ("is_public", "uploaded_by"),
+                    "uploaded_by",
                 ],
                 "classes": [],
-                "description": "Where this asset lives and who can see it.",
+                "description": "Organize this media in the shared library.",
             },
         ),
         (
@@ -565,11 +576,11 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             },
         ),
         (
-            "Advanced permissions",
+            "Embedding",
             {
-                "fields": ["permissions"],
+                "fields": ["is_public", "permissions"],
                 "classes": ["collapse"],
-                "description": "Raw JSON override for per-asset access rules.",
+                "description": "Media URLs are public. These settings only control embedding. Store private research under Sources.",
             },
         ),
         (
@@ -588,7 +599,6 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             {
                 "fields": [
                     ("created_at", "updated_at"),
-                    ("is_deleted", "deleted_at"),
                 ],
                 "classes": ["collapse"],
             },
@@ -627,21 +637,46 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     def get_queryset(self, request):
         """Optimize queryset for list view."""
         qs = super().get_queryset(request)
-        # Prefetch related objects to avoid N+1 queries. Renditions are
-        # prefetched (completed only) so thumbnail_url() can pick a small image
-        # for the row preview without a query per row.
+        # Only fetch one bounded thumbnail per asset on the page.
         qs = qs.select_related("asset_folder").prefetch_related(
-            "collections",
-            Prefetch(
-                "renditions",
-                queryset=AssetRendition.objects.filter(status="completed"),
-            ),
+            Prefetch("renditions", queryset=list_previews(), to_attr="list_previews"),
         )
         return qs
+
+    def get_object(self, request, object_id, from_field=None):
+        from .celery_status import can_inspect
+
+        obj = super().get_object(request, object_id, from_field)
+        if obj is not None:
+            obj._inspect_tasks = can_inspect(request.user)
+        return obj
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj:
+            return (*fields, "key", "file", "asset_type")
+        return fields
 
     def get_form(self, request, obj=None, **kwargs):
         """Customize form to make key field optional and add help text."""
         form = super().get_form(request, obj, **kwargs)
+        if "status" in form.base_fields:
+            field = form.base_fields["status"]
+            if obj and obj.status in {"uploading", "processing", "failed"}:
+                field.disabled = True
+                field.help_text = "Processing controls this state. Wait for completion or review the failure."
+            else:
+                field.choices = [("ready", "Ready for Use"), ("archived", "Archived")]
+        if "is_public" in form.base_fields:
+            form.base_fields["is_public"].label = "Allow embedding"
+            form.base_fields[
+                "is_public"
+            ].help_text = "Only ready items can appear in articles and pages. Disabling embedding does not revoke the public file URL."
+        if "permissions" in form.base_fields:
+            form.base_fields["permissions"].label = "Legacy restrictions"
+            form.base_fields[
+                "permissions"
+            ].help_text = "Any nonempty rules block all embeds. Individual grants are unsupported. Clear to {} only after review."
         if "key" in form.base_fields:
             form.base_fields["key"].required = False
             form.base_fields["key"].help_text = (
@@ -655,6 +690,11 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         urls = super().get_urls()
         custom_urls = [
             path(
+                "<int:pk>/usage/",
+                self.admin_site.admin_view(self.usage_view),
+                name="engine_asset_usage",
+            ),
+            path(
                 "presigned-upload/",
                 self.admin_site.admin_view(self.presigned_upload_view),
                 name="engine_asset_presigned_upload",
@@ -666,6 +706,14 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             ),
         ]
         return custom_urls + urls
+
+    def usage_view(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        qs = self.get_queryset(request).filter(pk=pk)
+        if not self.has_view_permission(request, get_object_or_404(qs)):
+            raise PermissionDenied
+        return media_usage(request, qs)
 
     def presigned_upload_view(self, request):
         """Custom view for large file uploads using presigned URLs."""
@@ -803,167 +851,72 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     @admin.display(description="Asset", ordering="title")
     def asset_title_with_preview(self, obj):
         """Combined preview thumbnail with title for compact list view."""
-        icon_map = {
-            "image": "🖼️",
-            "video": "🎬",
-            "audio": "🎵",
-            "document": "📄",
-            "archive": "📦",
-            "other": "📎",
-        }
-        icon = icon_map.get(obj.asset_type, "📎")
-
-        if obj.asset_type == "image" and obj.file:
-            return format_html(
-                '<div class="mk-asset-row">'
-                '<img src="{}" class="mk-asset-row__thumb" alt="" '
-                'loading="lazy" />'
-                "<div>"
-                '<div class="mk-asset-row__title">{}</div>'
-                '<div class="mk-asset-row__meta">{} × {}</div>'
-                "</div></div>",
-                # Small rendition, not the full original (up to 50/page here).
-                obj.thumbnail_url(),
-                obj.title,
-                obj.width or "?",
-                obj.height or "?",
+        info = [obj.get_asset_type_display()]
+        if obj.width and obj.height:
+            info.append(f"{obj.width} × {obj.height}")
+        if obj.duration:
+            info.append(str(obj.duration).split(".")[0])
+        if obj.file_size:
+            info.append(obj.human_file_size)
+        if obj.list_previews:
+            thumb = format_html(
+                '<img src="{}" class="mk-asset-row__thumb" alt="" loading="lazy">',
+                obj.list_previews[0].url,
+            )
+        else:
+            thumb = format_html(
+                '<span class="mk-asset-row__thumb mk-asset-row__thumb--placeholder">{}</span>',
+                obj.TYPE_PREFIXES.get(obj.asset_type, "file"),
             )
         return format_html(
-            '<div class="mk-asset-row">'
-            '<div class="mk-asset-row__thumb mk-asset-row__thumb--placeholder">{}</div>'
-            '<div class="mk-asset-row__title">{}</div>'
-            "</div>",
-            icon,
-            obj.title,
+            '<div class="mk-asset-row">{}<div><div class="mk-asset-row__title">{}</div>'
+            '<div class="mk-asset-row__meta">{}</div></div></div>',
+            thumb,
+            obj.title or obj.key,
+            " · ".join(info),
         )
 
-    @admin.display(description="Key", ordering="key")
-    def key_display(self, obj):
-        """Display key in compact format."""
-        return format_html('<code class="mk-code">{}</code>', obj.key)
-
-    @admin.display(description="File Info")
-    def file_info_compact(self, obj):
-        """Compact file information."""
-        info = []
-
-        if obj.human_file_size:
-            info.append(obj.human_file_size)
-
-        if obj.asset_type in ["image", "video"] and obj.width and obj.height:
-            info.append(f"{obj.width}×{obj.height}")
-
-        if obj.asset_type in ["video", "audio"] and obj.duration:
-            total_seconds = int(obj.duration.total_seconds())
-            minutes = total_seconds // 60
-            seconds = total_seconds % 60
-            if minutes > 0:
-                info.append(f"{minutes}m{seconds}s")
-            else:
-                info.append(f"{seconds}s")
-
-        return format_html(
-            '<span class="mk-muted" style="font-size:11px;">{}</span>',
-            " • ".join(info) if info else "—",
-        )
-
-    @admin.display(description="Copy ref")
+    @admin.display(description="Reference", ordering="key")
     def markdown_key_compact(self, obj):
-        """Compact markdown copy button (handler delegated in admin-clipboard.js)."""
+        if not obj.is_available:
+            return format_html("<code>{}</code>", obj.key)
         return format_html(
-            '<button type="button" class="mk-copy-btn mk-copy-btn--ghost" '
-            'data-clipboard-text="@asset:{}" '
-            'title="Copy markdown reference">Copy</button>',
+            '<code>{}</code> <button type="button" class="mk-copy-btn" '
+            'data-clipboard-text="@asset:{}" title="Copy Markdown reference">Copy</button>',
+            obj.key,
             obj.key,
         )
 
-    @admin.display(description="Type", ordering="asset_type")
-    def asset_type_badge(self, obj):
-        """Display asset type with colored badge."""
-        icons = {
-            "image": "🖼️",
-            "video": "🎬",
-            "audio": "🎵",
-            "document": "📄",
-            "archive": "📦",
-            "other": "📎",
-        }
-        t = obj.asset_type or "other"
-        return format_html(
-            '<span class="mk-pill mk-pill--type-{}">{} {}</span>',
-            t,
-            icons.get(obj.asset_type, ""),
-            obj.get_asset_type_display(),
-        )
+    @admin.display(description="Missing metadata")
+    def media_review(self, obj):
+        missing = []
+        if obj.asset_type == "image" and not (obj.alt_text or "").strip():
+            missing.append("Alt text")
+        if not (obj.credit or "").strip():
+            missing.append("Credit")
+        if not (obj.license or "").strip():
+            missing.append("License")
+        return " · ".join(missing) or muted()
 
-    @admin.display(description="Folder")
+    @admin.display(description="Folder", ordering="asset_folder__path")
     def folder_badge(self, obj):
-        """Display asset folder."""
-        if not obj.asset_folder:
-            return mark_safe('<span class="mk-muted">—</span>')
-
-        depth = obj.asset_folder.path.count("/")
-        icon = "📁" if depth > 0 else "📂"
-
-        return format_html(
-            '<span class="mk-pill mk-pill--sm mk-pill--folder">{} {}</span>',
-            icon,
-            obj.asset_folder.name,
-        )
-
-    @admin.display(description="Collections")
-    def collection_badge(self, obj):
-        """Display collections as badges."""
-        # collections is prefetched in get_queryset; materialize the cache and
-        # slice/count in Python. The old ``.all()[:4]`` sliced at the ORM level,
-        # which bypasses the prefetch and fired a fresh query (plus a second
-        # .count()) for every row on the changelist.
-        collections = list(obj.collections.all())
-        if not collections:
-            return muted()
-
-        badges = [
-            format_html(
-                '<span class="mk-pill mk-pill--sm mk-pill--collection">{}</span>',
-                c.name,
-            )
-            for c in collections[:3]
-        ]
-        if len(collections) > 3:
-            badges.append(
-                format_html(
-                    '<span class="mk-muted">+{} more</span>', len(collections) - 3
-                )
-            )
-        return format_html_join(" ", "{}", ((b,) for b in badges))
+        return obj.asset_folder.path if obj.asset_folder else muted()
 
     @admin.display(description="Status", ordering="status")
     def status_badge(self, obj):
-        """Display status with appropriate color."""
+        if obj.is_deleted:
+            return "In trash"
+        if obj.status == "ready" and not obj.is_available:
+            return "Embedding disabled"
         return format_html(
             '<span class="mk-pill {}">{}</span>',
             _status_pill_class(obj.status),
             obj.get_status_display(),
         )
 
-    @admin.display(description="Usage", ordering="usage_count")
+    @admin.display(description="Attachments", ordering="usage_count")
     def usage_indicator(self, obj):
-        """Visual indicator of asset usage."""
-        if obj.usage_count == 0:
-            return mark_safe('<span class="mk-usage--none">Unused</span>')
-        if obj.usage_count <= 3:
-            level = "low"
-        elif obj.usage_count <= 10:
-            level = "med"
-        else:
-            level = "high"
-
-        return format_html(
-            '<strong class="mk-usage--{}">{}</strong> <span class="mk-muted">post{}</span>',
-            level,
-            obj.usage_count,
-            "s" if obj.usage_count != 1 else "",
-        )
+        return obj.usage_count or muted("0")
 
     @admin.display(description="Asset Preview")
     def preview_large(self, obj):
@@ -1033,9 +986,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     def processing_state(self, obj):
         """Summarize async processing state for this asset.
 
-        Reads current DB state (metadata record presence, rendition count,
-        asset.status) and recent TaskResult rows keyed by asset pk/key. No
-        task IDs are tracked on the model, so this is best-effort, not live.
+        Show persisted metadata and rendition status alongside any confirmed live tasks.
         """
         rows = []
 
@@ -1120,7 +1071,11 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         try:
             from .celery_status import active_tasks_for_asset
 
-            live_tasks = active_tasks_for_asset(obj)
+            live_tasks = (
+                active_tasks_for_asset(obj)
+                if getattr(obj, "_inspect_tasks", False)
+                else []
+            )
         except Exception:
             live_tasks = []
         if live_tasks:
@@ -1128,36 +1083,9 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             for t in live_tasks:
                 rows.append(
                     f'<li><code class="mk-code">{t["task_short_name"]}</code> '
-                    f"on <code>{t['worker']}</code> "
                     f'<small class="mk-muted">(running {t["runtime_human"]})</small></li>'
                 )
             rows.append("</ul></li>")
-
-        # Recent TaskResults for this asset (best-effort lookup — result
-        # backend is Redis so this is usually empty, but left in for
-        # environments that flip CELERY_RESULT_BACKEND to django-db).
-        try:
-            from django_celery_results.models import TaskResult
-
-            key = obj.key or ""
-            recent = (
-                TaskResult.objects.filter(task_kwargs__icontains=key).order_by(
-                    "-date_done"
-                )[:3]
-                if key
-                else []
-            )
-            if recent:
-                rows.append("<li>Recent tasks:<ul>")
-                for tr in recent:
-                    short_name = (tr.task_name or "").rsplit(".", 1)[-1]
-                    rows.append(
-                        f'<li><code class="mk-code">{short_name}</code> — {tr.status} '
-                        f'<small class="mk-muted">({tr.date_done:%Y-%m-%d %H:%M})</small></li>'
-                    )
-                rows.append("</ul></li>")
-        except Exception:
-            pass
 
         return mark_safe('<ul class="mk-inline-list">' + "".join(rows) + "</ul>")
 
@@ -1224,6 +1152,8 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     @admin.display(description="Markdown Reference")
     def markdown_reference_copyable(self, obj):
         """Copyable markdown reference (copy handler in admin-clipboard.js)."""
+        if not obj.pk or not obj.is_available:
+            return "Available once this item is saved, ready and enabled for embedding."
         return format_html(
             '<div class="mk-copy-row">'
             '<code class="mk-code">@asset:{}</code>'
@@ -1237,10 +1167,12 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     @admin.display(description="Usage Examples")
     def markdown_usage_examples(self, obj):
         """Show markdown usage examples."""
+        if not obj.pk or not obj.is_available:
+            return muted()
         examples = {
-            "image": f"@asset:{obj.key}",
-            "video": f"@asset:{obj.key}",
-            "audio": f"@asset:{obj.key}",
+            "image": f"![](@asset:{obj.key})",
+            "video": f"![](@asset:{obj.key})",
+            "audio": f"[Listen](@asset:{obj.key})",
             "document": f"[Download {obj.title}](@asset:{obj.key})",
             "archive": f"[Download {obj.title}](@asset:{obj.key})",
             "other": f"@asset:{obj.key}",
@@ -1259,48 +1191,17 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             example,
         )
 
-    @admin.display(description="Usage")
+    @admin.display(description="Attached to")
     def usage_list(self, obj):
-        """Show posts and pages using this asset."""
-        post_usages = list(obj.post_usages.select_related("post")[:10])
-        page_usages = list(
-            obj.page_usages.select_related("page")[: max(0, 10 - len(post_usages))]
-        )
-        if not post_usages and not page_usages:
-            return mark_safe('<em class="mk-muted">Not used in any content</em>')
-
-        from django.urls import reverse
-        from django.utils.html import escape
-
-        items = []
-        for usage in post_usages:
-            post_url = reverse("admin:engine_post_change", args=[usage.post.pk])
-            alias = (
-                f' <code class="mk-code">@{escape(usage.alias)}</code>'
-                if usage.alias
-                else ""
-            )
-            items.append(
-                f'<li><a href="{post_url}" target="_blank">{escape(usage.post.title)}</a>{alias}</li>'
-            )
-
-        for usage in page_usages:
-            page_url = reverse("admin:engine_page_change", args=[usage.page.pk])
-            alias = (
-                f' <code class="mk-code">@{escape(usage.alias)}</code>'
-                if usage.alias
-                else ""
-            )
-            items.append(
-                f'<li><a href="{page_url}" target="_blank">{escape(str(usage.page))}</a>{alias}</li>'
-            )
-
+        if not obj.pk:
+            return "Save this item to review usage."
         total = obj.post_usages.count() + obj.page_usages.count()
-        more = ""
-        if total > 10:
-            more = f'<p class="mk-muted" style="margin:8px 0 0 0;"><em>…and {total - 10} more</em></p>'
-
-        return mark_safe(f'<ul class="mk-inline-list">{"".join(items)}</ul>{more}')
+        return format_html(
+            '{} attachment{} · <a href="{}">Review attachments and direct references</a>',
+            total,
+            "" if total == 1 else "s",
+            reverse("admin:engine_asset_usage", args=[obj.pk]),
+        )
 
     @admin.action(
         permissions=["change"], description="Generate renditions for selected images"
@@ -1575,25 +1476,30 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             form = BulkEditAssetsForm(request.POST)
             if form.is_valid():
                 data = form.cleaned_data
-                simple_updates = {}
-                for field in ("alt_text", "credit", "license"):
-                    if data[field]:
-                        simple_updates[field] = (
-                            Case(
-                                When(
-                                    **{field + "__regex": r"^\s*$"},
-                                    then=Value(data[field]),
-                                ),
-                                default=F(field),
-                                output_field=Asset._meta.get_field(field),
-                            )
-                            if data["fill_blanks"]
-                            else data[field]
-                        )
+                # Never re-evaluate mutable filters after an update. Lock only
+                # the IDs from Django's permission-scoped action selection.
+                assets = list(
+                    Asset.objects.select_for_update()
+                    .filter(pk__in=selected_ids)
+                    .order_by("pk")
+                    .prefetch_related("asset_tags")
+                )
+                if data["status"] and any(
+                    a.status in {"uploading", "processing", "failed"} for a in assets
+                ):
+                    self.message_user(
+                        request,
+                        "Wait for uploads to finish and resolve failures before changing status.",
+                        level=messages.ERROR,
+                    )
+                    return None
                 if (
                     data["status"] == "ready"
                     and not data["alt_text"]
-                    and quality(queryset, "alt").exists()
+                    and any(
+                        a.asset_type == "image" and not a.alt_text.strip()
+                        for a in assets
+                    )
                 ):
                     self.message_user(
                         request,
@@ -1601,43 +1507,60 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                         level=messages.ERROR,
                     )
                     return None
-                if data["status"]:
-                    simple_updates["status"] = data["status"]
+
+                updates = {
+                    k: data[k]
+                    for k in ("alt_text", "credit", "license", "status")
+                    if data[k]
+                }
                 if data["is_public"] in ("0", "1"):
-                    simple_updates["is_public"] = data["is_public"] == "1"
-                if data["clear_folder"]:
-                    simple_updates["asset_folder"] = None
-                elif data["asset_folder"]:
-                    simple_updates["asset_folder"] = data["asset_folder"]
-
-                updated_count = 0
-                if simple_updates:
-                    updated_count = queryset.update(
-                        updated_at=timezone.now(), **simple_updates
+                    updates["is_public"] = data["is_public"] == "1"
+                if data["clear_folder"] or data["asset_folder"]:
+                    updates["asset_folder_id"] = (
+                        None if data["clear_folder"] else data["asset_folder"].pk
                     )
-
-                tag_mode = data["tag_mode"]
-                tags = list(data["asset_tags"])
+                mode = data["tag_mode"]
+                tags = {t.pk for t in data["asset_tags"]}
+                changed, refresh = [], []
                 tag_changes = 0
-                if tag_mode != "skip" and (tags or tag_mode == "replace"):
-                    for asset in queryset:
-                        if tag_mode == "add":
-                            asset.asset_tags.add(*tags)
-                        elif tag_mode == "replace":
-                            asset.asset_tags.set(tags)
-                        elif tag_mode == "remove":
-                            asset.asset_tags.remove(*tags)
-                        tag_changes += 1
-
+                now = timezone.now()
+                for asset in assets:
+                    fields = set()
+                    for field, value in updates.items():
+                        before = getattr(asset, field)
+                        if before == value or (
+                            data["fill_blanks"]
+                            and field in ("alt_text", "credit", "license")
+                            and before.strip()
+                        ):
+                            continue
+                        setattr(asset, field, value)
+                        fields.add(field)
+                    if fields:
+                        asset.updated_at = now
+                        changed.append(asset)
+                        if fields.intersection({"alt_text", "status", "is_public"}):
+                            refresh.append(asset.pk)
+                    if mode != "skip":
+                        current = {t.pk for t in asset.asset_tags.all()}
+                        target = {
+                            "replace": tags,
+                            "add": current | tags,
+                            "remove": current - tags,
+                        }[mode]
+                        if target != current:
+                            asset.asset_tags.set(target)
+                            tag_changes += 1
+                if changed:
+                    Asset.objects.bulk_update(
+                        changed, [*updates, "updated_at"], batch_size=200
+                    )
+                if refresh:
+                    refresh_assets(refresh)
                 self.message_user(
                     request,
-                    f"Updated {updated_count or len(selected_ids)} asset(s)"
-                    + (
-                        f"; tag changes applied to {tag_changes}."
-                        if tag_changes
-                        else "."
-                    ),
-                    level=messages.SUCCESS,
+                    f"Metadata changed on {len(changed)} asset(s). Tags changed on {tag_changes} asset(s).",
+                    level=messages.SUCCESS if changed or tag_changes else messages.INFO,
                 )
                 return None
         else:
@@ -1656,6 +1579,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return render(request, "admin/engine/asset_bulk_edit.html", context)
 
     @admin.action(description="Mark as Ready", permissions=["change"])
+    @transaction.atomic
     def mark_as_ready(self, request, queryset):
         """Mark selected assets as ready."""
         missing = quality(queryset, "alt")
@@ -1663,15 +1587,26 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             self.message_user(
                 request, "Skipped images without alt text.", level=messages.WARNING
             )
-        count = queryset.exclude(pk__in=missing.values("pk")).update(
+        ids = list(
+            queryset.exclude(pk__in=missing.values("pk"))
+            .filter(status="archived")
+            .values_list("pk", flat=True)
+        )
+        count = Asset.objects.filter(pk__in=ids).update(
             status="ready", updated_at=timezone.now()
         )
+        refresh_assets(ids)
         self.message_user(request, f"Marked {count} asset(s) as ready.")
 
     @admin.action(permissions=["change"], description="Mark as Archived")
+    @transaction.atomic
     def mark_as_archived(self, request, queryset):
         """Mark selected assets as archived."""
-        count = queryset.update(status="archived")
+        ids = list(queryset.filter(status="ready").values_list("pk", flat=True))
+        count = Asset.objects.filter(pk__in=ids).update(
+            status="archived", updated_at=timezone.now()
+        )
+        refresh_assets(ids)
         self.message_user(request, f"Marked {count} asset(s) as archived.")
 
     @admin.action(permissions=["view"], description="Export metadata as CSV")
@@ -1702,13 +1637,13 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 "Usage Count",
                 "View Count",
                 "Download Count",
-                "Is Public",
+                "Embedding allowed",
                 "Created",
                 "File URL",
             ]
         )
 
-        for asset in queryset:
+        for asset in queryset.prefetch_related("collections"):
             writer.writerow(
                 [
                     asset.key,
@@ -1730,7 +1665,7 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                     asset.usage_count,
                     asset.view_count,
                     asset.download_count,
-                    "Yes" if asset.is_public else "No",
+                    "Yes" if asset.is_available else "No",
                     asset.created_at.strftime("%Y-%m-%d %H:%M"),
                     asset.file.url if asset.file else "",
                 ]
@@ -1751,6 +1686,22 @@ class AssetAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return f"{size_bytes:.2f} TB"
 
 
+def list_previews():
+    """Bound each list thumbnail to one small rendition. Never load an original."""
+    return (
+        AssetRendition.objects.filter(
+            status=AssetRendition.Status.COMPLETED,
+            format__in=("auto", "jpeg", "jpg", "png", "webp", "avif", "gif"),
+            width__range=(1, 640),
+            file_size__lte=512 * 1024,
+            preset__in=("", "thumbnail", "poster"),
+        )
+        .exclude(file="")
+        .only("asset_id", "file", "cdn_url")
+        .order_by("width", "file_size", "pk")[:1]
+    )
+
+
 class AssetReportAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     """Keep audit rows small even when a file has many large variants."""
 
@@ -1761,27 +1712,15 @@ class AssetReportAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     list_filter = ("asset__asset_type",)
 
     def get_queryset(self, request):
-        # Use one bounded image per asset across the page. Never load an
-        # original, a video stream or a full-size export for a list preview.
-        previews = (
-            AssetRendition.objects.filter(
-                status=AssetRendition.Status.COMPLETED,
-                format__in=("auto", "jpeg", "jpg", "png", "webp", "avif", "gif"),
-                width__range=(1, 640),
-                file_size__lte=512 * 1024,
-                preset__in=("", "thumbnail", "poster"),
-            )
-            .exclude(file="")
-            .only("asset_id", "file", "cdn_url")
-            .order_by("width", "file_size", "pk")[:1]
-        )
         return (
             super()
             .get_queryset(request)
             .select_related("asset")
             .prefetch_related(
                 Prefetch(
-                    "asset__renditions", queryset=previews, to_attr="report_previews"
+                    "asset__renditions",
+                    queryset=list_previews(),
+                    to_attr="report_previews",
                 )
             )
         )
@@ -1812,7 +1751,8 @@ class AssetReportAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
         return format_html(
             '<span class="mk-report-asset">{}<span><strong>{}</strong><code>{}</code></span></span>',
             thumb,
-            asset.title or asset.get_asset_type_display(),
+            (asset.title or asset.get_asset_type_display())
+            + (" · In trash" if asset.is_deleted else ""),
             asset.key,
         )
 
@@ -2162,7 +2102,11 @@ class AssetFolderAdmin(admin.ModelAdmin):
             super()
             .get_queryset(request)
             .annotate(
-                _asset_count=Count("folder_assets", distinct=True),
+                _asset_count=Count(
+                    "folder_assets",
+                    filter=Q(folder_assets__is_deleted=False),
+                    distinct=True,
+                ),
                 _child_count=Count("children", distinct=True),
             )
         )
@@ -2228,7 +2172,7 @@ class AssetTagAdmin(admin.ModelAdmin):
             kwargs["widget"] = ColorInput()
         return super().formfield_for_dbfield(db_field, request, **kwargs)
 
-    list_display = ("tag_display", "slug", "asset_count_display", "color_preview")
+    list_display = ("tag_display", "slug", "asset_count_display")
     search_fields = ("name", "slug")
     prepopulated_fields = {"slug": ("name",)}
     ordering = ("name",)
@@ -2237,7 +2181,13 @@ class AssetTagAdmin(admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .annotate(_asset_count=Count("tagged_assets", distinct=True))
+            .annotate(
+                _asset_count=Count(
+                    "tagged_assets",
+                    filter=Q(tagged_assets__is_deleted=False),
+                    distinct=True,
+                )
+            )
         )
 
     fieldsets = (
@@ -2273,14 +2223,6 @@ class AssetTagAdmin(admin.ModelAdmin):
             count,
         )
 
-    @admin.display(description="Preview")
-    def color_preview(self, obj):
-        """Show color swatch."""
-        return format_html(
-            '<div class="mk-color-swatch mk-color-swatch--sm" style="background:{};"></div>',
-            obj.color,
-        )
-
 
 @admin.register(AssetCollection)
 class AssetCollectionAdmin(admin.ModelAdmin):
@@ -2293,8 +2235,7 @@ class AssetCollectionAdmin(admin.ModelAdmin):
         "collection_name_with_cover",
         "user",
         "asset_count_display",
-        "is_public",
-        "created_at",
+        "updated_at",
     )
     list_filter = ("is_public", "user", "created_at")
     search_fields = ("name", "description")
@@ -2306,7 +2247,18 @@ class AssetCollectionAdmin(admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .annotate(_asset_count=Count("assets", distinct=True))
+            .prefetch_related(
+                Prefetch(
+                    "cover_asset__renditions",
+                    queryset=list_previews(),
+                    to_attr="list_previews",
+                )
+            )
+            .annotate(
+                _asset_count=Count(
+                    "assets", filter=Q(assets__is_deleted=False), distinct=True
+                )
+            )
         )
 
     fieldsets = (
@@ -2345,14 +2297,15 @@ class AssetCollectionAdmin(admin.ModelAdmin):
         if (
             obj.cover_asset
             and obj.cover_asset.asset_type == "image"
-            and obj.cover_asset.file
+            and not obj.cover_asset.is_deleted
+            and obj.cover_asset.list_previews
         ):
             return format_html(
                 '<div class="mk-asset-row">'
                 '<img src="{}" class="mk-asset-row__thumb" alt="" />'
                 '<div><div class="mk-asset-row__title">{}</div>'
                 '<div class="mk-asset-row__meta">{}</div></div></div>',
-                obj.cover_asset.file.url,
+                obj.cover_asset.list_previews[0].url,
                 obj.name,
                 visibility,
             )

@@ -13,19 +13,20 @@ from django.http import HttpResponseRedirect
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
+from engine.archive_form import ArchiveReviewForm
 from engine.models import SiteSettings, Source, SourceFile, UrlStatus
 from engine.publication import live_posts
 
-from .consolidate import consolidate
+from .consolidate import MergePermission, consolidate
 from .display import admin_change_link, mk_pill, muted
-from .mixins import SoftDeleteAdminMixin
+from .mixins import SoftDeleteAdminMixin, TrashFilter
 from .research import existing, identify, normalized, search_sources
 
 
 class CitedFilter(admin.SimpleListFilter):
     """Filter sources by whether any post cites them."""
 
-    title = "cited in posts"
+    title = "cited in current posts"
     parameter_name = "cited"
 
     def lookups(self, request, model_admin):
@@ -33,16 +34,22 @@ class CitedFilter(admin.SimpleListFilter):
 
     def queryset(self, request, queryset):
         if self.value() == "yes":
-            return queryset.filter(post_citations__isnull=False).distinct()
+            return queryset.filter(_cited_count__gt=0)
         if self.value() == "no":
-            return queryset.filter(post_citations__isnull=True)
+            return queryset.filter(_cited_count=0)
         return queryset
 
 
-def duplicate_candidates():
+def duplicate_candidates(library=None):
     from django.db.models.functions import Lower, Trim
 
-    library = normalized(Source.objects.all()).annotate(
+    # Keep changelist annotations and joins out of the grouping query.
+    base = (
+        Source.objects.all()
+        if library is None
+        else Source.all_objects.filter(pk__in=library.order_by().values("pk"))
+    )
+    library = normalized(base).annotate(
         _title=Lower(Trim("title")),
         _url=Trim("url"),
         _id=Lower("_doi"),
@@ -64,9 +71,19 @@ def duplicate_candidates():
 
 def review_sources(active, mode):
     if mode == "duplicates":
-        return active.filter(pk__in=duplicate_candidates().values("pk"))
+        return active.filter(pk__in=duplicate_candidates(active).values("pk"))
     if mode == "broken":
         return active.filter(url_status=UrlStatus.BROKEN)
+    if mode == "pdf":
+        settings_row = SiteSettings.objects.filter(pk=1).first()
+        if not settings_row:
+            return active.none()
+        active = active.filter(zotero_library=settings_row.library_scope)
+        return (
+            active.exclude(zotero_key="")
+            .exclude(zotero_pdf_issue="")
+            .filter(files__isnull=True)
+        )
     if mode == "conflicts":
         return active.filter(proposal__isnull=False)
     if mode == "details":
@@ -84,6 +101,7 @@ class ReviewFilter(admin.SimpleListFilter):
         return (
             ("duplicates", "Possible duplicates"),
             ("conflicts", "Zotero conflicts"),
+            ("pdf", "Zotero PDF failures"),
             ("broken", "Broken links"),
             ("details", "Missing author or date"),
             ("due", "URL check due · 7 days"),
@@ -98,22 +116,23 @@ class ReviewFilter(admin.SimpleListFilter):
         mode = self.value()
         if not mode:
             return queryset
-        active = queryset.filter(is_deleted=False)
-        if mode in ("duplicates", "broken", "details", "conflicts"):
-            return review_sources(active, mode)
+        if mode in ("duplicates", "broken", "details", "conflicts", "pdf"):
+            return review_sources(queryset, mode)
         if mode == "due":
-            return active.exclude(url="").filter(
+            return queryset.exclude(url="").filter(
                 models_Q_unchecked_or_stale(timezone.now() - timezone.timedelta(days=7))
             )
         if mode == "links":
-            return active.filter(url_status__in=[UrlStatus.BROKEN, UrlStatus.REDIRECT])
+            return queryset.filter(
+                url_status__in=[UrlStatus.BROKEN, UrlStatus.REDIRECT]
+            )
         if mode in ("waiting", "legacy"):
             files = SourceFile.objects.filter(source_id=OuterRef("pk")).exclude(file="")
             if mode == "waiting":
-                return active.filter(Exists(files.filter(is_public=True))).exclude(
+                return queryset.filter(Exists(files.filter(is_public=True))).exclude(
                     pk__in=Source.objects.cited_publicly()
                 )
-            return active.filter(Exists(files.exclude(file__startswith="research/")))
+            return queryset.filter(Exists(files.exclude(file__startswith="research/")))
         return queryset
 
 
@@ -157,6 +176,7 @@ class SourceFileInline(admin.StackedInline):
     """Archived files for a source — upload, label, and visibility control."""
 
     model = SourceFile
+    form = ArchiveReviewForm
     template = "admin/engine/source/files.html"
     view_on_site = False
     extra = 0
@@ -268,13 +288,20 @@ class SourceFileInline(admin.StackedInline):
 
 
 @admin.register(Source)
-class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
+class SourceAdmin(MergePermission, SoftDeleteAdminMixin, admin.ModelAdmin):
     class Media:
         js = ("js/admin-source.js", "js/admin-clipboard.js")
         css = {"all": ("css/admin-common.css",)}
 
     form = SourceForm
     inlines = [SourceFileInline]
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        if formset.model is SourceFile:
+            from engine.archive_form import log_reviews
+
+            log_reviews(self, request, formset)
 
     def get_fieldsets(self, request, obj=None):
         sections = super().get_fieldsets(request, obj)
@@ -299,8 +326,6 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return self.readonly_fields + (("citation_key",) if obj else ())
 
     def get_search_results(self, request, queryset, search_term):
-        if request.resolver_match and request.resolver_match.url_name == "autocomplete":
-            queryset = queryset.filter(is_deleted=False)
         return search_sources(
             queryset, search_term, ranked="o" not in request.GET
         ), False
@@ -315,23 +340,20 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     change_form_template = "admin/engine/source/change_form.html"
 
     list_display = (
-        "citation_key_display",
-        "title_truncated",
+        "work_title",
         "first_author_display",
         "year_display",
-        "source_type_display",
-        "url_status_display",
+        "source_kind",
         "cited_count_display",
-        "is_deleted",
-        "created_at",
+        "url_status_display",
+        "citation_key_display",
     )
-    list_display_links = ("title_truncated",)
     list_filter = (
+        TrashFilter,
         "source_type",
         "url_status",
         CitedFilter,
         ReviewFilter,
-        "is_deleted",
         "created_at",
     )
     search_fields = (
@@ -435,6 +457,7 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
                 "description": "A Zotero key links this record to an imported item. Review local corrections before running a bulk re-import.",
                 "fields": (
                     "zotero_connection",
+                    "zotero_library",
                     "zotero_key",
                     "zotero_version",
                     "zotero_raw",
@@ -458,6 +481,8 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "cited_in_posts",
         "url_last_checked",
         "url_check_count",
+        "zotero_key",
+        "zotero_library",
         "zotero_version",
         "zotero_raw",
         "zotero_connection",
@@ -467,7 +492,15 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .annotate(_cited_count=Count("post_citations", distinct=True))
+            .annotate(
+                _cited_count=Count(
+                    "post_citations",
+                    filter=Q(post_citations__post__is_deleted=False),
+                    distinct=True,
+                ),
+                _conflict=Q(proposal__isnull=False),
+                _archived=Exists(SourceFile.objects.filter(source_id=OuterRef("pk"))),
+            )
         )
 
     # -- Custom display methods --
@@ -476,24 +509,31 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     def zotero_connection(self, obj):
         settings_row = (
             SiteSettings.objects.filter(pk=1)
-            .only("zotero_library_id", "zotero_api_key", "zotero_last_sync_at")
+            .only(
+                "zotero_library_id",
+                "zotero_library_type",
+                "zotero_api_key",
+                "zotero_last_sync_at",
+            )
             .first()
         )
         if not settings_row or not (
             settings_row.zotero_library_id and settings_row.zotero_api_key
         ):
             return "No library configured"
+        if obj.zotero_key and obj.zotero_library != settings_row.library_scope:
+            return "Inactive library · this source will not be synced"
         if not settings_row.zotero_last_sync_at:
             return "Configured · no recorded sync"
         return "Last library sync · " + timezone.localtime(
             settings_row.zotero_last_sync_at
         ).strftime("%b %d, %Y %H:%M %Z")
 
-    @admin.display(description="Cited", ordering="_cited_count")
+    @admin.display(description="Citing posts", ordering="_cited_count")
     def cited_count_display(self, obj):
         count = getattr(obj, "_cited_count", None)
         if count is None:
-            count = obj.post_citations.count()
+            count = obj.post_citations.filter(post__is_deleted=False).count()
         return count if count else muted("0")
 
     @admin.display(description="Cited in")
@@ -550,6 +590,8 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     @admin.display(description="Key", ordering="citation_key")
     def citation_key_display(self, obj):
+        if obj.is_deleted:
+            return format_html("<code>{}</code>", obj.citation_key)
         return format_html(
             '<code>{}</code> <button type="button" class="mk-copy-btn" data-clipboard-text="[@{}]">Copy</button>',
             obj.citation_key,
@@ -557,29 +599,41 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         )
 
     @admin.display(description="Title", ordering="title")
-    def title_truncated(self, obj):
-        title = obj.title or ""
-        if len(title) > 70:
-            return f"{title[:70]}..."
+    def work_title(self, obj):
+        title = obj.title or obj.citation_key
+        if obj.merged_into_id:
+            return format_html("{} · Merged", title)
+        if obj.is_deleted:
+            return format_html("{} · In trash", title)
+        flags = []
+        if obj._conflict:
+            flags.append(mk_pill("Zotero conflict", "warn"))
+        if obj.zotero_key and obj.zotero_pdf_issue and not obj._archived:
+            flags.append(mk_pill(obj.get_zotero_pdf_issue_display(), "warn"))
+        if flags:
+            return format_html(
+                '{}<span class="list-detail">{}</span>',
+                title,
+                format_html_join(" ", "{}", ((flag,) for flag in flags)),
+            )
         return title
 
-    @admin.display(description="Author")
+    @admin.display(description="Type", ordering="source_type")
+    def source_kind(self, obj):
+        return obj.get_source_type_display()
+
+    @admin.display(description="First author")
     def first_author_display(self, obj):
-        return obj.first_author or "-"
+        return obj.first_author or muted()
 
     @admin.display(description="Year")
     def year_display(self, obj):
-        return obj.year or "-"
-
-    @admin.display(description="Type", ordering="source_type")
-    def source_type_display(self, obj):
-        label = obj.get_source_type_display()
-        return label
+        return obj.year or muted()
 
     @admin.display(description="URL", ordering="url_status")
     def url_status_display(self, obj):
         if not obj.url:
-            return "-"
+            return muted()
         pill_class = {
             UrlStatus.OK: "mk-pill--success",
             UrlStatus.REDIRECT: "mk-pill--warn",
@@ -683,14 +737,8 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             request, obj
         )
 
-    @admin.action(description="Restore selected from trash", permissions=["change"])
-    def restore_selected(self, request, queryset):
-        return super().restore_selected(
-            request, queryset.filter(merged_into__isnull=True)
-        )
-
     @admin.action(
-        description="Merge two sources · review impact", permissions=["change"]
+        description="Merge two sources · review impact", permissions=["merge"]
     )
     def merge_sources(self, request, queryset):
         return consolidate(self, request, queryset, "merge_sources")
@@ -768,21 +816,42 @@ class SourceAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             check_source_urls_for_ids,
             ids,
             queued_msg=f"Queued URL availability check for {len(ids)} source(s). "
-            "Statuses update shortly (see Task Results).",
+            "Check the URL status column in Sources.",
         )
 
     @admin.action(
         permissions=["change"],
-        description="Sync selected from Zotero (background re-import)",
+        description="Sync Zotero metadata and retry missing first PDFs",
     )
     def sync_from_zotero(self, request, queryset):
         from engine.bibliography.tasks import resync_zotero_sources
 
-        ids = list(queryset.exclude(zotero_key="").values_list("pk", flat=True))
+        settings_row = SiteSettings.objects.filter(pk=1).first()
+        if (
+            not settings_row
+            or not settings_row.library_scope
+            or not settings_row.zotero_api_key
+        ):
+            self.message_user(
+                request, "Connect a library before importing.", level=messages.WARNING
+            )
+            return
+        ids = list(
+            queryset.filter(zotero_library=settings_row.library_scope)
+            .exclude(zotero_key="")
+            .values_list("pk", flat=True)
+        )
+        if not ids:
+            self.message_user(
+                request,
+                "No selected sources belong to the active library.",
+                level=messages.WARNING,
+            )
+            return
         self._queue(
             request,
             resync_zotero_sources,
             ids,
             queued_msg=f"Queued Zotero re-import for {len(ids)} source(s). "
-            "Results appear shortly (see Task Results).",
+            "Check Zotero review for metadata and first PDF results. Existing files are kept.",
         )
