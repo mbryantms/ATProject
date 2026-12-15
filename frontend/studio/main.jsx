@@ -7,6 +7,39 @@ import { mountLists } from './lists';
 
 document.body.classList.add('studio-shell');
 mountShell();
+// An existing file can have a separate Clear checkbox. Name the actual
+// chooser from its Django legend even when there are multiple controls.
+for (const file of document.querySelectorAll('fieldset input[type=file]')) {
+  const legend = file.closest('fieldset').querySelector(':scope > legend');
+  if (file.id && legend && !file.labels?.length) {
+    legend.id ||= file.id + '_legend';
+    file.setAttribute('aria-labelledby', legend.id);
+  }
+}
+for (const link of document.querySelectorAll(
+  ':is(#post_form,#source_form,#asset_form) .deletelink',
+)) {
+  link.textContent = 'Move to trash';
+}
+// Django creates the two permission selectors at load time. Give the search
+// inputs their own names instead of putting aria-label on a generic icon.
+function labelPermissionFilters() {
+  for (const icon of document.querySelectorAll(
+    '.selector .search-label-icon[aria-label]',
+  )) {
+    const input = icon.closest('label')?.control;
+    if (!input) continue;
+    input.setAttribute('aria-label', icon.getAttribute('aria-label'));
+    icon.removeAttribute('aria-label');
+    icon.setAttribute('aria-hidden', 'true');
+  }
+}
+if (document.readyState === 'complete') labelPermissionFilters();
+else
+  window.addEventListener('load', () => requestAnimationFrame(labelPermissionFilters), {
+    once: true,
+  });
+
 // Preserve table semantics and formset IDs. A compact display uses the same
 // headers as visible field labels, including when Django adds a new row.
 function labelRows(root) {
@@ -15,7 +48,9 @@ function labelRows(root) {
     for (const cell of row.cells) {
       const header = columns[cell.cellIndex];
       if (!header || cell.matches('.original,.hidden')) continue;
-      const title = header.textContent.trim();
+      const title =
+        header.textContent.trim() ||
+        (cell.classList.contains('delete') ? 'Remove' : '');
       cell.dataset.column = title;
       const control = cell.querySelector('input:not([type=hidden]),select,textarea');
       if (

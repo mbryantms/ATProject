@@ -1,5 +1,5 @@
 {% extends "admin/base_site.html" %}
-{% block content %}<div class="ops"><p>Visible posts, pages and collections only. Markdown matches include examples. Verify rights and contextual alt text before publishing.</p>
+{% block content %}<div class="ops"><p>Uses within your access, including your own recovery drafts. History can include examples and old aliases. Repeated revisions are grouped. Other private drafts can prevent cleanup. Verify rights and contextual alt text before publishing.</p>
 {% for asset in assets %}<section>
 <h2><a href="{% url 'admin:engine_asset_change' asset.pk %}">@asset:{{ asset.key }}</a> · {{ asset.locations|length }} locations</h2>
 <p>{% if asset.asset_type == 'image' %}{{ asset.alt_text|default:"Missing alt text" }} · {% endif %}{{ asset.credit|default:"Missing credit" }} · {{ asset.license|default:"Missing license" }}</p>

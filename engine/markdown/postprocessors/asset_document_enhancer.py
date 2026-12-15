@@ -35,8 +35,9 @@ def enhance_document_assets(html: str, context: dict) -> str:
             continue
 
         try:
-            asset = Asset.objects.get(key=asset_key)
+            asset = Asset.available().get(key=asset_key)
         except Asset.DoesNotExist:
+            link.unwrap()
             continue
 
         # Clean href

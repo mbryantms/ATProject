@@ -253,6 +253,20 @@
     }
   });
 
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches('.mk-color-input')) return;
+    var selected = e.target.value.toLowerCase();
+    e.target
+      .closest('.mk-color-picker')
+      .querySelectorAll('.mk-color-swatch')
+      .forEach(function (button) {
+        button.setAttribute(
+          'aria-pressed',
+          String(button.dataset.color.toLowerCase() === selected),
+        );
+      });
+  });
+
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') closeAll();
   });

@@ -23,6 +23,15 @@ from .widgets import ColorInput, GlyphPickerInput
 # --------------------------
 # Tag Alias Inline
 # --------------------------
+def tag_label(tag):
+    return format_html(
+        '<span aria-hidden="true" style="display:inline-block;width:0.8em;height:0.8em;'
+        'border:1px solid var(--border-color);border-radius:50%;background-color:{}"></span> {}',
+        tag.color,
+        tag.name,
+    )
+
+
 class TagAliasInline(admin.TabularInline):
     model = TagAlias
     extra = 1
@@ -46,10 +55,8 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
         "parent_display",
         "is_active_display",
         "rank_display",
-        "usage_count_display",
         "post_count",
         "alias_count_display",
-        "created_at",
     )
     list_display_links = ("colored_name_display",)
     list_filter = (
@@ -119,14 +126,14 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
         (
             "Metadata",
             {
-                "fields": ("usage_count", "created_at", "updated_at"),
+                "fields": ("post_count", "created_at", "updated_at"),
                 "description": "Automatically tracked information",
                 "classes": ("collapse",),
             },
         ),
     )
 
-    readonly_fields = ("created_at", "updated_at", "usage_count")
+    readonly_fields = ("created_at", "updated_at", "post_count")
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         # Pickers for the visual-styling fields: a native color dialog with
@@ -144,7 +151,9 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
             qs.select_related("parent")
             .prefetch_related("aliases")
             .annotate(
-                _post_count=models.Count("posts", distinct=True),
+                _post_count=models.Count(
+                    "posts", filter=models.Q(posts__is_deleted=False), distinct=True
+                ),
                 _alias_count=models.Count("aliases", distinct=True),
             )
         )
@@ -155,15 +164,8 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
     # via format_html.
     @admin.display(description="Tag", ordering="name")
     def colored_name_display(self, obj):
-        """Display tag name as a badge in the tag's own configured color."""
         icon = format_html("{} ", icon_html(obj.icon)) if obj.icon else ""
-        return format_html(
-            '{}<span style="display:inline-block;padding:3px 9px;border-radius:10px;'
-            'background-color:{};color:#fff;font-weight:500;font-size:12px;">{}</span>',
-            icon,
-            obj.color,
-            obj.name,
-        )
+        return format_html("{}{}", icon, tag_label(obj))
 
     @admin.display(description="Namespace", ordering="namespace")
     def namespace_display(self, obj):
@@ -177,21 +179,15 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
             return muted("Root")
         return admin_change_link(obj.parent, obj.parent.name)
 
-    @admin.display(description="Active", ordering="is_active", boolean=True)
+    @admin.display(description="Status", ordering="is_active")
     def is_active_display(self, obj):
-        return obj.is_active
+        return "Active" if obj.is_active else "Inactive"
 
     @admin.display(description="Rank", ordering="rank")
     def rank_display(self, obj):
         if obj.rank == 0:
             return muted("0")
         return format_html("<span class='mk-bold'>{}</span>", obj.rank)
-
-    @admin.display(description="Usage", ordering="usage_count")
-    def usage_count_display(self, obj):
-        if obj.usage_count == 0:
-            return muted("0")
-        return format_html("<span class='mk-bold'>{}</span>", obj.usage_count)
 
     @admin.display(description="Posts", ordering="_post_count")
     def post_count(self, obj):
@@ -238,13 +234,15 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
     @admin.action(permissions=["change"], description="Update usage counts")
     def update_usage_counts(self, request, queryset):
         """Recalculate usage counts for selected tags in bulk."""
-        from django.db.models import Count
-
-        tags = list(queryset.annotate(_count=Count("posts")).only("id", "usage_count"))
+        tags = list(
+            queryset.select_related(None)
+            .prefetch_related(None)
+            .only("id", "usage_count")
+        )
         to_update = []
         for tag in tags:
-            if tag.usage_count != tag._count:
-                tag.usage_count = tag._count
+            if tag.usage_count != tag._post_count:
+                tag.usage_count = tag._post_count
                 to_update.append(tag)
         if to_update:
             Tag.objects.bulk_update(to_update, ["usage_count"])
@@ -288,7 +286,7 @@ class TagAdmin(TopicTools, admin.ModelAdmin):
                     tag.icon,
                     tag.is_active,
                     tag.rank,
-                    tag.usage_count,
+                    tag._post_count,
                     tag.slug,
                     tag.created_at.strftime("%Y-%m-%d %H:%M"),
                 ]
@@ -311,7 +309,6 @@ class TagAliasAdmin(admin.ModelAdmin):
         "alias",
         "tag_display",
         "slug",
-        "created_at",
     )
     list_filter = ("tag__namespace", "created_at")
     search_fields = ("alias", "tag__name", "slug")
@@ -324,16 +321,7 @@ class TagAliasAdmin(admin.ModelAdmin):
 
     @admin.display(description="Canonical Tag", ordering="tag__name")
     def tag_display(self, obj):
-        """Display the canonical tag as a link in the tag's own color."""
-        return admin_change_link(
-            obj.tag,
-            format_html(
-                '<span style="display:inline-block;padding:3px 9px;border-radius:10px;'
-                'background-color:{};color:#fff;font-weight:500;font-size:12px;">{}</span>',
-                obj.tag.color,
-                obj.tag.name,
-            ),
-        )
+        return admin_change_link(obj.tag, tag_label(obj.tag))
 
 
 # --------------------------
@@ -343,7 +331,7 @@ class TagAliasAdmin(admin.ModelAdmin):
 class CategoryAdmin(TopicTools, admin.ModelAdmin):
     actions = ["merge_topics"]
 
-    list_display = ("name", "slug", "parent", "post_count", "created_at", "updated_at")
+    list_display = ("name", "slug", "parent", "post_count", "updated_at")
     list_filter = ("parent",)
     search_fields = ("name", "description")
     ordering = ("name",)
@@ -376,7 +364,11 @@ class CategoryAdmin(TopicTools, admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .annotate(_post_count=models.Count("posts", distinct=True))
+            .annotate(
+                _post_count=models.Count(
+                    "posts", filter=models.Q(posts__is_deleted=False), distinct=True
+                )
+            )
         )
 
     @admin.display(description="Posts", ordering="_post_count")
@@ -394,7 +386,7 @@ class CategoryAdmin(TopicTools, admin.ModelAdmin):
 # --------------------------
 @admin.register(Series)
 class SeriesAdmin(admin.ModelAdmin):
-    list_display = ("title", "slug", "post_count", "created_at", "updated_at")
+    list_display = ("title", "slug", "post_count", "updated_at")
     search_fields = ("title", "description")
     ordering = ("title",)
     prepopulated_fields = {"slug": ("title",)}
@@ -424,7 +416,11 @@ class SeriesAdmin(admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
-            .annotate(_post_count=models.Count("posts", distinct=True))
+            .annotate(
+                _post_count=models.Count(
+                    "posts", filter=models.Q(posts__is_deleted=False), distinct=True
+                )
+            )
         )
 
     @admin.display(description="Posts", ordering="_post_count")

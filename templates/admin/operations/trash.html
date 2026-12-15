@@ -1,0 +1,28 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="post" class="ops">
+  {% csrf_token %}
+  <input type="hidden" name="review" value="{{ token }}">
+  {% if not single %}<input type="hidden" name="action" value="{% if restore %}restore_selected{% else %}soft_delete_selected{% endif %}">{% endif %}
+  <section>
+    <h2>Review {{ records|length }} {% if records|length == 1 %}{{ opts.verbose_name }}{% else %}{{ opts.verbose_name_plural }}{% endif %}</h2>
+    {% if restore %}
+      {% if opts.model_name == 'post' %}<p>Published and scheduled articles return as drafts. Check the audience, working copy and publication date before publishing again.</p>
+      {% elif opts.model_name == 'asset' %}<p>Media returns as archived. Review uses and rights before marking it ready.</p>
+      {% else %}<p>Restoring a source can make citations visible again. File sharing will be turned off until each file is reviewed. Merged records stay retired.</p>{% endif %}
+    {% else %}
+      <p>Related records and revisions are retained. Use Location → Trash to restore eligible items.</p>
+      {% if opts.model_name == 'asset' %}<p>Existing embeds may stop working. Direct media URLs can still be public. Counts below cover attachments only. Check the full usage report for direct links.</p>
+      {% elif opts.model_name == 'source' %}<p>Citations may become unresolved. Reader access to research files ends when you move the source to trash.</p>
+      {% else %}<p>Live articles will leave the site. Links to these articles may stop working.</p>{% endif %}
+    {% endif %}
+    {% for item in records %}
+      <div class="op-line">
+        {% if not single %}<input type="hidden" name="_selected_action" value="{{ item.pk }}">{% endif %}
+        <div><strong>{{ item }}</strong> {{ item.get_status_display }} {{ item.get_visibility_display }}<br><small>{{ item.impact }}</small></div>
+      </div>
+    {% endfor %}
+  </section>
+  <div class="op-line"><a href="{{ cancel }}">Cancel</a><button type="submit">Confirm {% if restore %}restore{% else %}move to trash{% endif %}</button></div>
+</form>
+{% endblock %}

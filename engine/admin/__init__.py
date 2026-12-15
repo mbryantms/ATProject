@@ -22,6 +22,7 @@ admin.site.index_title = getattr(settings, "ADMIN_INDEX_TITLE", "Site administra
 # Import admin classes to ensure they're registered
 # The @admin.register() decorators in each module handle the registration
 
+from . import accounts as accounts
 from . import navigation as navigation  # orders the engine models in the sidebar
 from .asset import (
     AssetAdmin,

@@ -161,6 +161,7 @@ class ImageEnhancerOutputTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.asset = _make_image_asset(key="enhance-me", width=1800, height=1200)
+        Asset.objects.filter(pk=cls.asset.pk).update(status="ready")
         # Two modern-format renditions at different widths so a <picture>
         # will be built.
         AssetRendition.objects.create(
@@ -228,6 +229,7 @@ class ImageEnhancerOutputTests(TestCase):
 
     def test_fetchpriority_only_when_large(self):
         small = _make_image_asset(key="small-avatar", width=200, height=200)
+        Asset.objects.filter(pk=small.pk).update(status="ready")
         html = (
             f'<p><img alt="a" src="/a.jpg#asset-data:{small.key}:image"></p>'
             f'<p><img alt="b" src="/b.jpg#asset-data:{self.asset.key}:image"></p>'
@@ -240,6 +242,13 @@ class ImageEnhancerOutputTests(TestCase):
         # Check constant to make test self-explanatory when someone tweaks it.
         self.assertLess(200, _LCP_MIN_INTRINSIC_WIDTH)
 
+    def test_previously_resolved_markup_cannot_emit_withheld_renditions(self):
+        html = f'<p><img alt="a" src="/orig.jpg#asset-data:{self.asset.key}:image"></p>'
+        for state in ({"status": "draft"}, {"status": "ready", "is_public": False}):
+            Asset.objects.filter(pk=self.asset.pk).update(**state)
+            self.assertNotIn("<img", self._run(html))
+            self.assertNotIn("srcset", self._run(html))
+
     def test_svg_bypass_emits_no_picture(self):
         svg = Asset.objects.create(
             title="svg-enh",
@@ -248,7 +257,7 @@ class ImageEnhancerOutputTests(TestCase):
             file=SimpleUploadedFile(
                 "logo.svg", b"<svg/>", content_type="image/svg+xml"
             ),
-            status="draft",
+            status="ready",
             width=120,
             height=120,
         )
@@ -579,6 +588,9 @@ class VideoEnhancerOutputTests(TestCase):
     def setUpTestData(cls):
         cls.bare_asset = _make_video_asset(key="enhance-bare", width=1280, height=720)
         cls.rich_asset = _make_video_asset(key="enhance-rich", width=1920, height=1080)
+        Asset.objects.filter(pk__in=[cls.bare_asset.pk, cls.rich_asset.pk]).update(
+            status="ready"
+        )
         # Two video renditions + a poster for the "rich" asset.
         AssetRendition.objects.create(
             asset=cls.rich_asset,

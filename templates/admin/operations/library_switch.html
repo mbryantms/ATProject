@@ -1,0 +1,23 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="post" class="ops">
+  {% csrf_token %}
+  <section>
+    <h2>Current library · {{ current }}</h2>
+    {{ form.non_field_errors }}
+    {% if token %}
+      <h2>Switch to {{ target }}</h2>
+      {{ form.kind.as_hidden }}{{ form.number.as_hidden }}
+      <p>{{ leaving }} linked records will stop syncing. {{ returning }} existing records belong to the destination, including {{ matches }} with keys also used in the current library.</p>
+      <p>Sources, citations and files stay in place. Matching keys in different libraries remain separate. This preview checks local records only.</p>
+      <p>The saved API key will be removed. Add a key for the destination in Integrations. The next sync will start at the beginning. Review duplicates after importing.</p>
+      <button name="confirm" value="{{ token }}">Confirm switch and disconnect key</button>
+    {% else %}
+      <p>Use this only to change libraries. To rotate the API key, return to Integrations. No data is imported during review.</p>
+      {{ form.as_p }}
+      <button type="submit">Review impact</button>
+    {% endif %}
+    <a href="{{ back }}">Cancel</a>
+  </section>
+</form>
+{% endblock %}

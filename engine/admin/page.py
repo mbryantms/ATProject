@@ -2,6 +2,7 @@
 
 import json
 
+from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.widgets import AdminTextareaWidget
 from django.urls import reverse
@@ -77,17 +78,46 @@ class PageFeaturedCategoryInline(admin.TabularInline):
     ordering = ["order"]
 
 
+class PlacementForm(forms.ModelForm):
+    def clean(self):
+        data = super().clean()
+        if (
+            data.get("is_active")
+            and data.get("slug") not in {"home-intro", "about"}
+            and (not self.instance.pk or {"is_active", "slug"} & set(self.changed_data))
+        ):
+            self.add_error(
+                "slug",
+                "Choose home-intro or about for an active page, or turn off Active to save an unconnected draft.",
+            )
+        return data
+
+
 @admin.register(Page)
 class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
     """Admin for pages, with the same Markdown authoring tools as posts."""
 
+    form = PlacementForm
     working_model = PageWorkingCopy
-    body_field = "content"
-    list_select_related = ("working_copy",)
 
-    @admin.display(boolean=True, description="Working copy")
-    def has_working_copy(self, obj):
-        return hasattr(obj, "working_copy")
+    def view_on_site(self, obj):
+        if not obj.is_active:
+            return None
+        return {"home-intro": reverse("index"), "about": reverse("about")}.get(obj.slug)
+
+    def get_changeform_initial_data(self, request):
+        return {"is_active": False, **super().get_changeform_initial_data(request)}
+
+    body_field = "content"
+
+    @admin.display(description="Status", ordering="is_active")
+    def page_status(self, obj):
+        status = "Active" if obj.is_active else "Inactive"
+        if obj.slug not in {"home-intro", "about"}:
+            status += " · Unconnected"
+        elif obj.is_active:
+            status += " · " + self.view_on_site(obj)
+        return status + (" · Working copy" if obj.has_copy else "")
 
     class Media:
         js = (
@@ -103,16 +133,7 @@ class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
             )
         }
 
-    list_display = [
-        "slug",
-        "title",
-        "is_active",
-        "has_working_copy",
-        "show_toc",
-        "featured_tags_count",
-        "featured_categories_count",
-        "updated_at",
-    ]
+    list_display = ("slug", "title", "page_status", "last_edit")
     list_filter = ["is_active", "show_toc", "first_line_caps"]
     search_fields = ["slug", "title", "content"]
     readonly_fields = [
@@ -165,6 +186,11 @@ class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
     ]
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == "slug":
+            kwargs["widget"] = forms.TextInput(attrs={"list": "page-placements"})
+            kwargs["help_text"] = (
+                "home-intro appears on the homepage and about appears at /about/. Other slugs have no public route. Changing placement removes the previous content."
+            )
         if db_field.name == "dropcap_style":
             from .widgets import DropcapPickerSelect
 
@@ -327,11 +353,3 @@ class PageAdmin(WorkingCopyMixin, admin.ModelAdmin):
         findings = lint_markdown(page.content or "", post_assets=page_assets)
         for warning in summarize(findings):
             self.message_user(request, warning, level=messages.WARNING)
-
-    @admin.display(description="Featured Tags")
-    def featured_tags_count(self, obj):
-        return obj.featured_tags.count()
-
-    @admin.display(description="Featured Categories")
-    def featured_categories_count(self, obj):
-        return obj.featured_categories.count()

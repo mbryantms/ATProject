@@ -11,7 +11,8 @@
       <div class="desk-filters">
         <a href="{{ posts }}?status__exact=draft&amp;is_deleted__exact=0">Drafts <b>{{ queue.drafts }}</b></a>
         <a href="{{ posts }}?status__exact=scheduled&amp;is_deleted__exact=0">Scheduled <b>{{ queue.scheduled }}</b></a>
-        <a href="{{ posts }}?render_pending__exact=1&amp;is_deleted__exact=0">Awaiting render <b>{{ queue.rendering }}</b></a>
+        <a href="{{ posts }}?editorial=waiting">Awaiting render <b>{{ queue.waiting }}</b></a>
+        <a href="{{ posts }}?editorial=running">Rendering <b>{{ queue.rendering }}</b></a>
       </div>
       {% if queue.copies %}<h3>Working copies</h3>
         {% for post in queue.copies %}
@@ -21,7 +22,7 @@
       {% endif %}
       {% for post in queue.recent %}
         <a class="desk-post" href="{% url 'admin:engine_post_change' post.pk %}">
-          <strong>{{ post.title|default:"Untitled" }}</strong><span>{{ post.get_status_display }}{% if post.render_pending %} · Rendering{% endif %}</span><time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"M j, Y" }}</time>
+          <strong>{{ post.title|default:"Untitled" }}</strong><span>{{ post.get_status_display }}{% if post.render_failed %} · Render failed{% elif post.pk in queue.running %} · Rendering{% elif post.render_pending %} · Awaiting render{% endif %}</span><time datetime="{{ post.updated_at|date:'c' }}">{{ post.updated_at|date:"M j, Y" }}</time>
         </a>
       {% empty %}<p>New posts will appear here.</p>{% endfor %}
     </section>
@@ -31,8 +32,8 @@
     {% if health.links or health.saved %}
     <section class="desk-queue ops">
       {% if health.saved %}<h2>My queues</h2>
-      {% for id,label,url in health.saved %}<form class="op-line" action="{% url 'admin:desk_queues' %}" method="post">{% csrf_token %}
-        <a href="{{ url }}">{{ label }}</a><button name="remove" value="{{ id }}" aria-label="Remove {{ label }}">Remove</button>
+      {% for id,label,url,kind,summary in health.saved %}<form class="op-line" action="{% url 'admin:desk_queues' %}" method="post">{% csrf_token %}
+        <a href="{{ url }}">{{ label }} · {{ kind|capfirst }}</a><span>{{ summary|truncatechars:110 }}</span><button name="remove" value="{{ id }}" aria-label="Remove {{ label }}">Remove</button>
       </form>{% endfor %}{% endif %}
       <h2>Review desk</h2>
       <div class="op-grid">{% for label,url,count in health.links %}<a class="op-line" href="{{ url }}">{{ label }}<strong>{{ count|default_if_none:"→" }}</strong></a>{% endfor %}</div>

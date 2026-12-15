@@ -182,7 +182,7 @@
 <form class="restore-form" method="post" action="{{ restore_url }}">
   {% csrf_token %}
   <input type="hidden" name="_restore_version" value="{{ restore_version }}">
-  <p>Restore the post content to this revision (v{{ revision.version }})? Only the Markdown body is restored. Published posts open as a working copy.</p>
+  <p>Restore the post content to this revision (v{{ revision.version }})? Only the Markdown body is restored. Published and scheduled posts open as a working copy.</p>
   <button type="submit" class="mk-btn mk-btn--danger">
     Restore this version
   </button>

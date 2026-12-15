@@ -1,0 +1,13 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="post" class="ops">{% csrf_token %}
+  <input type="hidden" name="action" value="run_tasks">
+  <p>Run each task once now, including any disabled tasks. This leaves future schedules unchanged.</p>
+  {% for row in rows %}
+    <input type="hidden" name="_selected_action" value="{{ row.pk }}">
+    <p>{{ row.name }} · {{ row.task }}{% if not row.enabled %} · Disabled{% endif %}</p>
+  {% endfor %}
+  <button name="confirm_run" value="{{ token }}">Run {{ rows|length }} now</button>
+  <a href="{{ request.get_full_path }}">Cancel</a>
+</form>
+{% endblock %}

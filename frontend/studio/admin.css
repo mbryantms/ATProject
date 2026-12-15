@@ -1408,3 +1408,103 @@ body #source_form #files-group .tabular tr.form-row td {
 .studio-shell .ops :is(input[type='checkbox'], input[type='radio']) {
   accent-color: var(--body-fg);
 }
+
+/* The title is already present directly below the location trail. */
+.su-editing .breadcrumbs li[aria-current='page'] {
+  display: none;
+}
+.su-editing #content .titles-and-tools {
+  margin-bottom: 8px;
+}
+.su-editing .titles h2 {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.su-editing .su-record-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 4px;
+}
+.su-editing .su-record :is(input, select, textarea, button) {
+  scroll-margin-top: 9rem;
+}
+.su-editing #metadata-group details > summary {
+  display: list-item;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.su-editing #metadata-group summary h4 {
+  display: inline;
+  color: var(--body-fg);
+  background: none;
+  padding: 0;
+}
+.su-editing #metadata-group fieldset:has(> details) {
+  border-bottom: 1px solid var(--hairline-color);
+  padding: 0;
+}
+.studio-shell .inline-group .add-row a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  background-image: none;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--body-fg);
+  font-size: 12px;
+  font-weight: 550;
+}
+.studio-shell .inline-group .add-row a::before {
+  content: '+';
+  margin-inline-end: 6px;
+  font-size: 16px;
+}
+.studio-shell .inline-group .add-row a:hover {
+  background: var(--selected-bg);
+}
+.studio-shell .inline-group input[type='checkbox'] {
+  accent-color: var(--body-fg);
+}
+.studio-shell .inline-group .rs-input-is_public label {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .su-editing #content .titles h1 {
+    margin: 0;
+    font-size: 18px;
+  }
+  .su-editing #content .titles h2 {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .su-editing .su-record-top [data-slot='tabs-list'] {
+    gap: 0 12px;
+  }
+  .su-editing .su-record-top button[data-slot='tabs-trigger'] {
+    padding-inline: 0;
+  }
+  .su-editing #content .titles-and-tools {
+    margin-bottom: 0;
+  }
+  .su-editing #content .su-record [data-slot='tabs-content'] {
+    padding-top: 10px;
+  }
+  .su-editing .su-hint {
+    margin-bottom: 12px;
+  }
+}
+@media (max-height: 480px) {
+  .su-editing .su-record-top {
+    position: static;
+  }
+}
+.su-editing .breadcrumbs li:has(+ [aria-current='page'])::after {
+  display: none;
+}
+.su-editing .su-record .inline-group .delete:has(a.inline-deletelink)::before {
+  content: none;
+}

@@ -64,84 +64,84 @@ pipeline handles it.
 
 ### Editing
 
-| Keys | Action |
-| --- | --- |
-| `Enter` | New line with indent |
-| `Mod-Enter` | Insert blank line below |
-| `Backspace` / `Delete` | Delete char left / right |
-| `Mod-Backspace` / `Mod-Delete` | Delete word left / right |
-| `Mod-]` | Indent selection |
-| `Mod-[` | Dedent selection |
-| `Tab` | Indent selection (or insert tab at cursor) |
-| `Shift-Tab` | Dedent selection |
-| `Mod-Alt-\` | Re-indent whole selection |
-| `Shift-Mod-k` | Delete current line |
-| `Alt-ArrowUp` / `Alt-ArrowDown` | Move current line up / down |
-| `Shift-Alt-ArrowUp` / `Shift-Alt-ArrowDown` | Duplicate current line up / down |
-| `Mod-/` | Toggle line comment (respects language mode) |
-| `Alt-Shift-a` | Toggle block comment |
+| Keys                                        | Action                                       |
+| ------------------------------------------- | -------------------------------------------- |
+| `Enter`                                     | New line with indent                         |
+| `Mod-Enter`                                 | Insert blank line below                      |
+| `Backspace` / `Delete`                      | Delete char left / right                     |
+| `Mod-Backspace` / `Mod-Delete`              | Delete word left / right                     |
+| `Mod-]`                                     | Indent selection                             |
+| `Mod-[`                                     | Dedent selection                             |
+| `Tab`                                       | Indent selection (or insert tab at cursor)   |
+| `Shift-Tab`                                 | Dedent selection                             |
+| `Mod-Alt-\`                                 | Re-indent whole selection                    |
+| `Shift-Mod-k`                               | Delete current line                          |
+| `Alt-ArrowUp` / `Alt-ArrowDown`             | Move current line up / down                  |
+| `Shift-Alt-ArrowUp` / `Shift-Alt-ArrowDown` | Duplicate current line up / down             |
+| `Mod-/`                                     | Toggle line comment (respects language mode) |
+| `Alt-Shift-a`                               | Toggle block comment                         |
 
 ### Cursor movement
 
-| Keys | Action |
-| --- | --- |
-| `ArrowLeft` / `ArrowRight` | Character |
+| Keys                               | Action                                 |
+| ---------------------------------- | -------------------------------------- |
+| `ArrowLeft` / `ArrowRight`         | Character                              |
 | `Mod-ArrowLeft` / `Mod-ArrowRight` | By word (macOS: `Alt-ArrowLeft/Right`) |
-| `Alt-ArrowLeft` / `Alt-ArrowRight` | By syntax node |
-| `ArrowUp` / `ArrowDown` | Line |
-| `PageUp` / `PageDown` | Page |
-| `Home` / `End` | Line start / end |
-| `Mod-Home` / `Mod-End` | Document start / end |
+| `Alt-ArrowLeft` / `Alt-ArrowRight` | By syntax node                         |
+| `ArrowUp` / `ArrowDown`            | Line                                   |
+| `PageUp` / `PageDown`              | Page                                   |
+| `Home` / `End`                     | Line start / end                       |
+| `Mod-Home` / `Mod-End`             | Document start / end                   |
 
 ### Selection
 
-| Keys | Action |
-| --- | --- |
-| `Shift-<any cursor key>` | Extend selection by that movement |
-| `Mod-a` | Select all |
-| `Alt-l` (Linux / Win) / `Ctrl-l` (macOS) | Select current line |
-| `Mod-i` | Select parent syntax node (expand outward) |
-| `Shift-Mod-\` | Jump to matching bracket |
-| `Escape` | Collapse multiple cursors / clear extra selections |
+| Keys                                     | Action                                             |
+| ---------------------------------------- | -------------------------------------------------- |
+| `Shift-<any cursor key>`                 | Extend selection by that movement                  |
+| `Mod-a`                                  | Select all                                         |
+| `Alt-l` (Linux / Win) / `Ctrl-l` (macOS) | Select current line                                |
+| `Mod-i`                                  | Select parent syntax node (expand outward)         |
+| `Shift-Mod-\`                            | Jump to matching bracket                           |
+| `Escape`                                 | Collapse multiple cursors / clear extra selections |
 
 ### Multi-cursor & column selection
 
-| Keys | Action |
-| --- | --- |
-| `Mod-Alt-ArrowUp` / `Mod-Alt-ArrowDown` | Add cursor above / below |
-| `Mod-d` | Add next occurrence of current selection to cursors |
-| `Mod-Shift-l` | Select all occurrences of current selection |
-| `Alt-drag` | Column / rectangular selection (crosshair cursor appears) |
+| Keys                                    | Action                                                    |
+| --------------------------------------- | --------------------------------------------------------- |
+| `Mod-Alt-ArrowUp` / `Mod-Alt-ArrowDown` | Add cursor above / below                                  |
+| `Mod-d`                                 | Add next occurrence of current selection to cursors       |
+| `Mod-Shift-l`                           | Select all occurrences of current selection               |
+| `Alt-drag`                              | Column / rectangular selection (crosshair cursor appears) |
 
 ### Undo / redo
 
-| Keys | Action |
-| --- | --- |
-| `Mod-z` | Undo |
-| `Mod-y` (Linux / Win) / `Mod-Shift-z` (macOS) | Redo |
-| `Mod-u` | Undo selection change (text state unchanged) |
-| `Alt-u` (Linux / Win) / `Mod-Shift-u` (macOS) | Redo selection change |
+| Keys                                          | Action                                       |
+| --------------------------------------------- | -------------------------------------------- |
+| `Mod-z`                                       | Undo                                         |
+| `Mod-y` (Linux / Win) / `Mod-Shift-z` (macOS) | Redo                                         |
+| `Mod-u`                                       | Undo selection change (text state unchanged) |
+| `Alt-u` (Linux / Win) / `Mod-Shift-u` (macOS) | Redo selection change                        |
 
 ### Search & replace
 
-| Keys | Action |
-| --- | --- |
-| `Mod-f` | Open search panel |
+| Keys           | Action                         |
+| -------------- | ------------------------------ |
+| `Mod-f`        | Open search panel              |
 | `F3` / `Mod-g` | Find next (Shift for previous) |
-| `Escape` | Close search panel |
-| `Mod-Alt-g` | Go to line number |
+| `Escape`       | Close search panel             |
+| `Mod-Alt-g`    | Go to line number              |
 
 The search panel has toggles for case-sensitive, regex, whole-word, and
 replace. It's a real panel inside the editor — not the browser's Ctrl-F.
 
 ### Folding
 
-| Keys | Action |
-| --- | --- |
-| `Ctrl-Shift-[` (macOS: `Cmd-Alt-[`) | Fold at cursor |
-| `Ctrl-Shift-]` (macOS: `Cmd-Alt-]`) | Unfold at cursor |
-| `Ctrl-Alt-[` | Fold everything foldable |
-| `Ctrl-Alt-]` | Unfold everything |
+| Keys                                | Action                   |
+| ----------------------------------- | ------------------------ |
+| `Ctrl-Shift-[` (macOS: `Cmd-Alt-[`) | Fold at cursor           |
+| `Ctrl-Shift-]` (macOS: `Cmd-Alt-]`) | Unfold at cursor         |
+| `Ctrl-Alt-[`                        | Fold everything foldable |
+| `Ctrl-Alt-]`                        | Unfold everything        |
 
 You can also click the triangle in the fold gutter.
 
@@ -153,18 +153,18 @@ backed by `admin:engine_post_autocomplete_citations`) and asset aliases / keys
 `admin:engine_post_autocomplete_assets`). Both query staff-only endpoints. The
 popup keys:
 
-| Keys | Action |
-| --- | --- |
-| `Ctrl-Space` | Manually open the popup |
-| `ArrowUp` / `ArrowDown` | Move selection |
-| `PageUp` / `PageDown` | Page selection |
-| `Enter` | Accept current suggestion |
-| `Escape` | Close popup |
+| Keys                    | Action                    |
+| ----------------------- | ------------------------- |
+| `Ctrl-Space`            | Manually open the popup   |
+| `ArrowUp` / `ArrowDown` | Move selection            |
+| `PageUp` / `PageDown`   | Page selection            |
+| `Enter`                 | Accept current suggestion |
+| `Escape`                | Close popup               |
 
 Auto-close brackets also get a polite deletion:
 
-| Keys | Action |
-| --- | --- |
+| Keys                                          | Action                        |
+| --------------------------------------------- | ----------------------------- |
 | `Backspace` (inside empty auto-inserted pair) | Delete both sides of the pair |
 
 ## Form integration
@@ -213,7 +213,12 @@ Check this byline before publishing.
 - **Drafts, scheduled posts, archived posts and inactive pages** use normal Django saves.
   A scheduled post can go live at the scheduled time if automation is enabled.
   Completion describes the state of the writing. Status and audience control
-  publication. Dates use New York time.
+  publication. Dates use New York time. Published with no date uses the current time.
+  Choose Scheduled and a future date for later release. Review the Posts schedule
+  filter for blocked or overdue articles. Correct the reported problem first.
+  **Retry due schedules after checks** can publish eligible articles immediately.
+  New pages start inactive. Use `home-intro` for the homepage or `about` for
+  the About page. Other slugs have no public route.
 - **Published posts and active pages** have one shared working copy for staff with change
   permission. **Save working copy** keeps the current article available. Other
   editors can resume it. **Publish changes** applies the form, including tags
@@ -237,7 +242,11 @@ Check this byline before publishing.
   change. Under History open a version and select a baseline to review
   the two versions side by side. Notes are visible to authorized editors.
 - **Discard copy** is in History for posts and Publication for pages. It removes the shared edit.
-  Revision restore replaces Markdown only. On a published post it opens a
+  Confirm the discard explicitly. **Last discarded working copy** retains only
+  the latest discarded form. Choose **Review discarded copy** before saving it.
+  If the underlying version changed, copy needed values from the JSON into
+  the latest form. Keep that export private. Private recovery is separate.
+  Revision restore replaces Markdown only. On a published or scheduled post it opens a
   working copy and leaves the live version intact. A stale tab cannot replace
   a newer copy. Preserve your text before reloading a conflict. Review any
   independent changes to shared sources, attachments and linked records.
@@ -256,8 +265,10 @@ Check this byline before publishing.
   available after the saved article has been indexed. Further reading is separate.
 - **Media** opens the library. Search, filter or choose the current post or
   page. Insert adds a reference at the cursor. Check two or more images to
-  insert a gallery. Uploading, attaching files, editing shared media and creating
-  sources take effect immediately, even if you discard a working copy.
+  insert a gallery. Uploads, source creation and shared metadata edits take effect
+  immediately. Attachments for a live owner stay with its working copy until applied.
+  Review order, local aliases and overrides in Preview before publishing.
+  Research review uses the final set of attachments, including removals.
   Dropped and pasted files go to public media. Use Sources for private files.
 - **Markdown help** opens with Ctrl or Command and slash. Search by syntax or
   description and choose a topic. Insertable entries support snippet stops.
@@ -331,7 +342,14 @@ The CI workflow runs the browser check separately after building the assets.
   The Files tab displays saved access. Enable sharing only with permission.
   A live public post citation is required for reader access. Wayback consent
   is separate. A legacy file may still have a public copy elsewhere.
+  A replacement with different bytes resets reader sharing. Save, reopen,
+  verify the new document and rights, then explicitly approve it again.
 - **Media** separates description, organization, usage, processing and access.
+  Ordinary files can be accessed directly by URL. Disabling an embed cannot
+  retract a URL. Use the private research archive for restricted files.
+  Only ready, public assets without additional restrictions qualify for embeds.
+  An existing key or original cannot be replaced in place. Upload the new file
+  separately, review usage and update the intended references.
   Use Cleanup to preview eligible trash. The manual retention window begins at
   deletion. Post, page and collection attachments and collection covers are
   excluded. Deleting an asset also removes its renditions. The CLI and
@@ -358,6 +376,9 @@ Pages use Write, Details, Featured and Media. Posts have five tabs.
   further reading. Use Sources for private files.
 - **Presentation** contains typography, placement, article media overrides
   and display settings. Choose an attachment to edit its local overrides.
+  Pin order applies to Studio. Featured controls listing markers and eligible
+  feed entries. Certainty and importance are author judgments. The unused
+  comment and self-rating settings are retained outside the editing form.
 - **History** contains the revision note, public correction, comparison
   links, audit data, metrics and trash controls.
 
@@ -383,7 +404,8 @@ for missing article targets on demand. It skips code examples and recognizes
 old slugs. A known target can still be private or unpublished.
 
 To pin a view, filter or search an engine list and open **Save queue**.
-The name is private to your account. Reuse a name to change the filters.
+The name is private to your account. Reuse it only within the same list.
+Sorts are saved by column name. Review and resave older positional sorts.
 The queue shows current matches whenever opened. Removing it leaves the
 underlying records untouched.
 
@@ -417,7 +439,18 @@ underlying records untouched.
   In **Site settings → Integrations**, leave the key blank to keep it.
   Replace it by entering a new value or select removal to disconnect.
   The saved key is never printed in the form. The sync imports into Django
-  and does not write back to Zotero.
+  and does not write back to Zotero. To change libraries, use **Review library switch** in Integrations.
+  You need change access to both settings and sources. Finish open imports
+  and resolve proposals first. Enter the new type and numeric ID, check the
+  local counts and confirm. Switching clears the credential and sync position.
+  Add a key for that target. The next run starts at the beginning. Sources
+  from other libraries retain their files and citation keys and stop syncing.
+  Check for duplicate works before citing. Matching remote keys across
+  libraries never identify the same work by themselves.
+- **PDF failures** are separate from metadata results. The import looks for
+  the first available PDF when an item has no archived file. Follow **Review
+  sources with PDF failures**, select the sources and run **Sync Zotero metadata
+  and retry missing first PDFs**. Check the files before approving any sharing.
 
 ### Media, organization and recovery
 
@@ -449,3 +482,10 @@ underlying records untouched.
   earlier failures. Retry media through the filtered rendition list and
   rerun a library import through Zotero review. These actions use known
   jobs and current records. There is no general replay of arbitrary tasks.
+- **Worker status** requires **Can view live worker status** (`engine.view_operations`). Check the
+  scheduler, backend and observation time before relying on database rows.
+  Unknown activity does not mean idle. Reserved tasks do not measure the
+  broker backlog. Task results are diagnostic. Database schedules are
+  read-only when that scheduler is inactive. Running a task manually
+  requires a superuser and explicit confirmation.
+- See [Studio lists](ADMIN_LISTS.md) for trash, restoration and saved filters.

@@ -36,7 +36,8 @@ def _asset(key: str, *, width: int, height: int, title: str = "", **extra) -> As
         key=key,
         asset_type="image",
         file=SimpleUploadedFile(f"{key}.png", _png(width, height), "image/png"),
-        status="draft",
+        status=Asset.Status.READY,
+        alt_text="Shoreline",
         width=width,
         height=height,
         **extra,
@@ -116,6 +117,13 @@ class GalleryEnhancerTests(TestCase):
             focal_point_x=0.25,
             focal_point_y=0.75,
         )
+
+    def test_archived_gallery_asset_omits_original_and_sizes(self):
+        Asset.objects.filter(pk=self.wide.pk).update(status=Asset.Status.ARCHIVED)
+        out = _run(f'<div class="gallery grid">{_img(self.wide)}</div>')
+        self.assertNotIn(self.wide.file.url, out)
+        self.assertNotIn('data-asset-key="g-wide"', out)
+        self.assertNotIn("srcset=", out)
 
     def test_builds_items_container_and_marks_tiles(self):
         html = f'<div class="gallery grid" data-columns="4">{_img(self.wide)}{_img(self.tall)}</div>'

@@ -1,21 +1,19 @@
 {% extends "admin/change_list.html" %}
-
 {% block object-tools-items %}
-<li>
-    <a href="{% url 'admin:celery_status' %}" class="viewlink mk-object-tool mk-object-tool--primary">
-        Live Celery status
-    </a>
-</li>
+{% if perms.engine.view_operations %}
+<li><a href="{% url 'admin:celery_status' %}" class="mk-object-tool mk-object-tool--primary">Worker status</a></li>
+{% endif %}
 {{ block.super }}
 {% endblock %}
-
 {% block content %}
 <div class="su-hint">
-    <code>CELERY_RESULT_BACKEND</code> is set to
-    Redis, so this table only populates if tasks explicitly
-    <code>ignore_result=False</code> *and* the result backend is reachable.
-    For the live view of running workers and tasks, use
-    <a href="{% url 'admin:celery_status' %}">Live Celery status</a>.
+  <strong>{{ scheduler }} scheduler · {{ backend }} results</strong>
+  <span>Web configuration checked {{ checked_at|date:"M j, H:i:s T" }}</span>
+  {% if timers %}
+    {% if scheduler == "Database" %}<p>Database schedules are configured for this application. Verify the scheduler service is running separately.</p>
+    {% else %}<p>Read-only database schedules. The configured scheduler uses a separate schedule. These records do not control it.</p>{% endif %}
+  {% elif backend == "Database" %}<p>Read-only history of stored results. Some tasks skip result storage.</p>
+  {% else %}<p>Read-only database history. The current result backend does not populate this table. An empty list says nothing about worker activity.</p>{% endif %}
 </div>
 {{ block.super }}
 {% endblock %}

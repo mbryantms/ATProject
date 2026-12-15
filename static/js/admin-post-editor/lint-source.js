@@ -16,10 +16,12 @@ function getCookie(name) {
 }
 
 export function makeLintSource(url, getOwnerId, getOwnerType) {
+  let latest = 0;
   return async (view) => {
+    const run = ++latest;
     const content = view.state.doc.toString();
     const report = (diagnostics) => {
-      if (view.state.doc.toString() === content) {
+      if (run === latest && view.state.doc.toString() === content) {
         view.dom.dispatchEvent(
           new CustomEvent('desk:lint', {
             bubbles: true,
@@ -33,6 +35,12 @@ export function makeLintSource(url, getOwnerId, getOwnerType) {
 
     const form = new FormData();
     form.append('content', content);
+    const host = view.dom.closest('form');
+    if (host)
+      for (const [key, value] of new FormData(host)) {
+        if (/^(post|page)_assets-/.test(key) && !key.includes('__prefix__'))
+          form.append(key, value);
+      }
     const ownerId = getOwnerId && getOwnerId();
     const ownerType = getOwnerType && getOwnerType();
     if (ownerId) form.append('object_id', ownerId);

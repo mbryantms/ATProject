@@ -6,7 +6,7 @@
  * value back on every update plus immediately before form submit.
  */
 
-import { EditorState } from '@codemirror/state';
+import { EditorState, StateEffect } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -112,11 +112,16 @@ function initEditor() {
     completionSources.push(makeSnippetCompletionSource(fenceSnippets, inlineClasses));
   }
 
+  const mediaChanged = StateEffect.define();
   const linterExtensions = [];
   if (lintUrl) {
     linterExtensions.push(
       linter(makeLintSource(lintUrl, getOwnerId, getOwnerType), {
         delay: 500,
+        needsRefresh: (update) =>
+          update.transactions.some((tr) =>
+            tr.effects.some((effect) => effect.is(mediaChanged)),
+          ),
       }),
     );
     linterExtensions.push(lintGutter());
@@ -153,6 +158,11 @@ function initEditor() {
       crosshairCursor(),
       highlightSelectionMatches(),
       EditorView.lineWrapping,
+      EditorView.contentAttributes.of({
+        'aria-label':
+          textarea.name === 'content' ? 'Page Markdown' : 'Article Markdown',
+        'aria-multiline': 'true',
+      }),
       EditorState.tabSize.of(4),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       markdown(),
@@ -320,6 +330,21 @@ function initEditor() {
   textarea.parentNode.insertBefore(wrapper, textarea);
 
   const view = new EditorView({ state, parent: wrapper });
+  if (lintUrl && textarea.form) {
+    function refreshMedia(event) {
+      if (
+        /^(post|page)_assets-/.test(event.target.name || '') ||
+        /^(post|page)_assets$/.test(event.detail?.formsetName || '')
+      ) {
+        view.dispatch({ effects: mediaChanged.of(null) });
+      }
+    }
+    textarea.form.addEventListener('change', refreshMedia);
+    document.addEventListener('formset:removed', refreshMedia);
+    window.django
+      ?.jQuery(textarea.form)
+      .on('change.mediaLint', 'select.admin-autocomplete', refreshMedia);
+  }
 
   // Expose the view on window so sibling admin widgets (citation picker,
   // preview button, future tooling) can insert at cursor or read state

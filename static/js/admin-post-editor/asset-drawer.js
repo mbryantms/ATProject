@@ -55,7 +55,21 @@ export function mountAssetDrawer(options) {
   let searchTimer = null;
   let requestId = 0;
   let uploading = false;
+  const staged = new Map();
+  function stage(result) {
+    if (!result.staged) return;
+    const accepted = document.dispatchEvent(
+      new CustomEvent('studio:stage-asset', { detail: result, cancelable: true }),
+    );
+    if (!accepted) result.staged = false;
+  }
   const selected = new Map();
+  document.addEventListener('studio:stage-asset', (event) => {
+    queueMicrotask(() => {
+      if (!event.defaultPrevented)
+        staged.set(event.detail.key, { ...event.detail, staged: true });
+    });
+  });
   let galleryLayout = 'wall';
   const drawer = el('dialog', 'atp-asset-drawer');
   drawer.setAttribute('aria-label', 'Media');
@@ -272,6 +286,7 @@ export function mountAssetDrawer(options) {
         );
         const result = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
+        stage(result);
         invalidateAssetInfo();
       } catch (err) {
         retryFiles.push(file);
@@ -409,7 +424,11 @@ export function mountAssetDrawer(options) {
       if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
       invalidateAssetInfo();
       Object.assign(item, result, { alias: item.alias, attached: item.attached });
-      card.replaceWith(buildCard(item));
+      if (staged.has(item.key)) staged.set(item.key, item);
+      const next = buildCard(item);
+      card.replaceWith(next);
+      next.querySelector('.atp-card-btn')?.focus();
+      setStatus('');
       feedback.textContent = 'Shared media details saved.';
     } catch (err) {
       setStatus(`Save failed: ${err.message}`, true);
@@ -428,16 +447,18 @@ export function mountAssetDrawer(options) {
         headers: { 'X-CSRFToken': csrfToken() },
         body: form,
       });
-      if (!res.ok) {
-        const result = await res.json().catch(() => ({}));
-        throw new Error(result.error || `HTTP ${res.status}`);
-      }
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
+      const attachment = { ...item, ...result };
+      stage(attachment);
+      if (result.staged && !attachment.staged) return;
       invalidateAssetInfo();
       offset = 0;
       currentTab = 'attached';
       query = search.value = typeFilter = typeSelect.value = '';
-      feedback.textContent =
-        'Attached to this ' + owner + '. Insert to add it to the text.';
+      feedback.textContent = result.staged
+        ? 'Added to the working copy. Save to keep this attachment.'
+        : 'Attached to this ' + owner + '. Insert to add it to the text.';
       refresh();
     } catch (err) {
       setStatus(`Attach failed: ${err.message}`, true);
@@ -460,6 +481,7 @@ export function mountAssetDrawer(options) {
         r.total === 0 ? 'no renditions' : `renditions ${r.completed}/${r.total}`;
       badges.appendChild(el('span', `atp-badge ${cls}`, label));
     }
+    if (item.staged) badges.appendChild(el('span', 'atp-badge ok', 'pending save'));
     if (item.attached) badges.appendChild(el('span', 'atp-badge ok', 'attached'));
     parent.appendChild(badges);
   }
@@ -483,20 +505,16 @@ export function mountAssetDrawer(options) {
       inputs[name] = input;
       form.appendChild(input);
     }
-    const save = el('button', 'atp-card-btn primary', 'Save');
-    save.type = 'button';
-    save.addEventListener('click', () =>
-      saveEdit(
-        item,
-        {
-          title: inputs.title.value,
-          alt_text: inputs.alt_text.value,
-          caption: inputs.caption.value,
-        },
-        card,
-      ),
-    );
-    form.appendChild(save);
+    const changes = {};
+    for (const [name, , initial] of fields) {
+      const input = inputs[name];
+      if (name !== 'caption') input.maxLength = 255;
+      input.addEventListener('input', () => {
+        if (input.value === initial) delete changes[name];
+        else changes[name] = input.value;
+      });
+    }
+    inputs.title.required = true;
 
     // Focal point picker: click the image to mark where crops should center.
     if (item.asset_type === 'image' && item.thumb) {
@@ -511,8 +529,48 @@ export function mountAssetDrawer(options) {
       img.src = item.thumb;
       img.alt = '';
       fpWrap.appendChild(img);
+      // Match the social crops in engine.utils._compute_focal_crop_box.
+      // A percentage object-position alone would drift near the image edges.
+      const strip = el('div', 'atp-crops');
+      const crops = [];
+      for (const [label, w, h] of [
+        ['Wide', 1200, 630],
+        ['Square', 1200, 1200],
+      ]) {
+        if (!(item.width >= w && item.height >= h)) continue;
+        const figure = el('figure');
+        const frame = el('div', 'atp-crop-frame');
+        const photo = el('img');
+        photo.alt = label + ' crop preview';
+        photo.src = item.thumb;
+        frame.style.aspectRatio = w + ' / ' + h;
+        frame.appendChild(photo);
+        figure.append(frame, el('figcaption', null, label + ' · ' + w + ' × ' + h));
+        strip.appendChild(figure);
+        crops.push({ photo, ratio: w / h });
+      }
+      img.addEventListener('error', () => strip.remove(), { once: true });
       const dot = el('div', 'atp-fp-dot');
       const setDot = (x, y) => {
+        for (const { photo, ratio } of crops) {
+          const left = (size, cropped, focal) => {
+            const extra = size - cropped;
+            if (!extra) return 50;
+            const offset = Math.floor((focal ?? 0.5) * size - cropped / 2);
+            return (100 * Math.max(0, Math.min(extra, offset))) / extra;
+          };
+          const px = left(
+            item.width,
+            Math.min(item.width, Math.floor(item.height * ratio)),
+            x,
+          );
+          const py = left(
+            item.height,
+            Math.min(item.height, Math.floor(item.width / ratio)),
+            y,
+          );
+          photo.style.objectPosition = px + '% ' + py + '%';
+        }
         if (x == null || y == null) {
           dot.style.display = 'none';
           return;
@@ -521,34 +579,88 @@ export function mountAssetDrawer(options) {
         dot.style.left = `${x * 100}%`;
         dot.style.top = `${y * 100}%`;
       };
+      const coordinates = ['x', 'y'].map((axis) => {
+        const label = el('label', null, `Focal ${axis.toUpperCase()} (%)`);
+        const input = el('input');
+        input.type = 'number';
+        input.min = '0';
+        input.max = '100';
+        input.step = 'any';
+        const current = item['focal_point_' + axis];
+        input.value = current == null ? '' : Number((current * 100).toFixed(2));
+        label.appendChild(input);
+        input.addEventListener('input', syncPoint);
+        return label;
+      });
+      const [xField, yField] = coordinates.map((label) => label.querySelector('input'));
+      function syncPoint() {
+        const x = xField.value === '' ? null : xField.valueAsNumber / 100;
+        const y = yField.value === '' ? null : yField.valueAsNumber / 100;
+        yField.setCustomValidity(
+          (x == null) !== (y == null)
+            ? 'Enter both coordinates or clear the focal point.'
+            : '',
+        );
+        setDot(x, y);
+        changes.focal_point_x = x ?? '';
+        changes.focal_point_y = y ?? '';
+      }
       setDot(item.focal_point_x, item.focal_point_y);
       fpWrap.appendChild(dot);
       fpWrap.addEventListener('click', (event) => {
-        const rect = fpWrap.getBoundingClientRect();
-        const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-        const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
-        setDot(x, y);
-        saveEdit(
-          item,
-          { focal_point_x: x.toFixed(3), focal_point_y: y.toFixed(3) },
-          card,
-        );
+        if (save.disabled) return;
+        const rect = img.getBoundingClientRect();
+        xField.value = Math.min(
+          100,
+          Math.max(0, ((event.clientX - rect.left) * 100) / rect.width),
+        ).toFixed(1);
+        yField.value = Math.min(
+          100,
+          Math.max(0, ((event.clientY - rect.top) * 100) / rect.height),
+        ).toFixed(1);
+        syncPoint();
       });
-      form.appendChild(fpWrap);
+      form.append(fpWrap, ...coordinates);
+      if (crops.length) form.appendChild(strip);
       const clear = el('button', 'atp-card-btn', 'Clear focal point');
       clear.type = 'button';
-      clear.addEventListener('click', () =>
-        saveEdit(item, { focal_point_x: '', focal_point_y: '' }, card),
-      );
+      clear.addEventListener('click', () => {
+        xField.value = yField.value = '';
+        syncPoint();
+      });
       form.appendChild(clear);
     }
+    const save = el('button', 'atp-card-btn primary', 'Save');
+    save.type = 'button';
+    save.addEventListener('click', async () => {
+      const controls = [...form.querySelectorAll('input,textarea,button')];
+      if (controls.some((control) => !control.reportValidity())) return;
+      if (!Object.keys(changes).length) {
+        setStatus('No changes to save.');
+        return;
+      }
+      controls.forEach((control) => {
+        control.disabled = true;
+      });
+      try {
+        await saveEdit(item, changes, card);
+      } finally {
+        controls.forEach((control) => {
+          control.disabled = false;
+        });
+      }
+    });
+    const cancel = el('button', 'atp-card-btn', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => form.remove());
+    form.append(save, cancel);
     return form;
   }
 
   function buildCard(item) {
     const card = el('div', 'atp-asset-card-row');
 
-    if (item.asset_type === 'image') {
+    if (!item.unavailable && item.asset_type === 'image') {
       const pick = el('input', 'atp-card-select');
       pick.type = 'checkbox';
       pick.title = 'Select for a gallery';
@@ -581,6 +693,12 @@ export function mountAssetDrawer(options) {
     card.appendChild(main);
     main.appendChild(el('div', 'atp-card-title', item.title || item.key));
     main.appendChild(el('div', 'atp-card-key', referenceFor(item)));
+    if (item.unavailable) {
+      main.appendChild(
+        el('p', 'desk-note', 'Unavailable for embedding. Review this item in Media.'),
+      );
+      return card;
+    }
     buildBadges(main, item);
 
     const actions = el('div', 'atp-card-actions');
@@ -600,12 +718,12 @@ export function mountAssetDrawer(options) {
     edit.type = 'button';
     edit.addEventListener('click', () => {
       const existing = card.querySelector('.atp-card-edit');
-      if (existing) existing.remove();
+      if (existing) existing.querySelector('input')?.focus();
       else card.appendChild(buildEditForm(item, card));
     });
     if (updateUrl) actions.appendChild(edit);
 
-    if (attachUrl && !item.attached && getOwnerId()) {
+    if (attachUrl && !item.attached && !staged.has(item.key) && getOwnerId()) {
       const attach = el('button', 'atp-card-btn', 'Attach');
       attach.type = 'button';
       attach.addEventListener('click', () => attachAsset(item));
@@ -627,7 +745,12 @@ export function mountAssetDrawer(options) {
 
     const items =
       currentTab === 'attached'
-        ? data.attached.filter(
+        ? [
+            ...data.attached,
+            ...Array.from(staged.values()).filter(
+              (item) => !data.attached.some((saved) => saved.key === item.key),
+            ),
+          ].filter(
             (item) =>
               (!typeFilter || item.asset_type === typeFilter) &&
               [item.alias, item.key, item.title].some((v) =>
@@ -635,7 +758,10 @@ export function mountAssetDrawer(options) {
               ),
           )
         : data.library;
-    for (const item of items) if (selected.has(item.key)) selected.set(item.key, item);
+    for (const item of items) {
+      if (item.unavailable) selected.delete(item.key);
+      else if (selected.has(item.key)) selected.set(item.key, item);
+    }
     if (!items.length) {
       list.appendChild(
         el(

@@ -38,31 +38,17 @@
       padding: 0.25rem 0.5rem;
       vertical-align: top;
     }
-    .mk-card td.mk-col-args {
-      font-family: var(--font-family-monospace, monospace);
-      font-size: 0.8rem;
-      max-width: 25rem;
-      overflow-wrap: anywhere;
+    .mk-card {
+      min-width: 0;
+      overflow-x: auto;
     }
-    .mk-card .mk-muted {
-      opacity: 0.55;
-    }
-    .mk-empty {
-      padding: 0.75rem 0;
-      opacity: 0.55;
-      font-style: italic;
+    .mk-card code { overflow-wrap: anywhere; }
+    .mk-card .mk-muted, .mk-empty {
+      color: var(--body-quiet-color);
     }
     .mk-runtime-long {
       color: var(--error-fg, #b33a3a);
       font-weight: 600;
-    }
-    .mk-banner-error {
-      background: var(--darkened-bg);
-      border: 1px solid var(--error-fg);
-      color: var(--error-fg);
-      padding: 0.75rem 1rem;
-      border-radius: 4px;
-      margin-bottom: 1rem;
     }
   </style>
 {% endblock %}
@@ -70,11 +56,11 @@
 {% block breadcrumbs %}
 <div class="breadcrumbs">
   <a href="{% url 'admin:index' %}">Home</a>
-  &rsaquo; Celery status
+  &rsaquo; Worker status
 </div>
 {% endblock %}
 
-{% block content_title %}<h1>Celery status</h1>{% endblock %}
+{% block content_title %}<h1>Worker status</h1>{% endblock %}
 
 {% block content %}
 <div class="ops op-tools">
@@ -83,20 +69,11 @@
   {% if perms.engine.view_source or perms.engine.change_source %}<a href="{% url 'admin:desk_sync' %}">Zotero runs</a>{% endif %}
 </div>
 <p class="help">
-  Live read of <code>celery.control.inspect()</code>. Data comes from the
-  broker (Redis), not from <code>TaskResult</code>. Cached for a few
-  seconds per process.
-  <a href="?refresh=1" class="mk-object-tool">↻ Refresh now</a>
-  <span class="mk-muted">&nbsp;Last read: {{ now|date:"H:i:s T" }}</span>
+  {{ scheduler }} scheduler · {{ backend }} results · Checked {{ now|date:"M j, H:i:s T" }}.
+  Worker replies are cached for up to three seconds. Only responding workers are shown.
+  Broker backlog is not measured here.
+  <a href="?refresh=1" class="mk-object-tool">Refresh now</a>
 </p>
-
-{% if broker_error %}
-  <div class="mk-banner-error">
-    <strong>Broker unreachable.</strong> <code>{{ broker_error }}</code><br>
-    The worker may be down, or <code>REDIS_URL</code> may be misconfigured.
-  </div>
-{% endif %}
-
 <div class="mk-dashboard-grid">
 
   <section class="mk-card">
@@ -136,7 +113,7 @@
   </section>
 
   <section class="mk-card">
-    <h2>Active tasks ({{ active_tasks|length }})</h2>
+    <h2>Active tasks{% if active_unknown %} · Incomplete or unavailable{% else %} ({{ active_tasks|length }}){% endif %}</h2>
     {% if active_tasks %}
       <table>
         <thead>
@@ -144,7 +121,6 @@
             <th>Task</th>
             <th>Worker</th>
             <th>Runtime</th>
-            <th>Args</th>
           </tr>
         </thead>
         <tbody>
@@ -164,27 +140,23 @@
                 {{ t.runtime_human }}
               {% endif %}
             </td>
-            <td class="mk-col-args">
-              {{ t.args }}{% if t.kwargs and t.kwargs != "{}" and t.kwargs != "null" %}&nbsp;{{ t.kwargs }}{% endif %}
-            </td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     {% else %}
-      <div class="mk-empty">No tasks running.</div>
+      <div class="mk-empty">{% if active_unknown %}Activity unknown.{% else %}Responding workers report no active tasks.{% endif %}</div>
     {% endif %}
   </section>
 
   <section class="mk-card">
-    <h2>Reserved / queued ({{ reserved_tasks|length }})</h2>
+    <h2>Reserved by workers{% if reserved_unknown %} · Incomplete or unavailable{% else %} ({{ reserved_tasks|length }}){% endif %}</h2>
     {% if reserved_tasks %}
       <table>
         <thead>
           <tr>
             <th>Task</th>
             <th>Worker</th>
-            <th>Args</th>
           </tr>
         </thead>
         <tbody>
@@ -197,15 +169,12 @@
               </div>
             </td>
             <td><code>{{ t.worker }}</code></td>
-            <td class="mk-col-args">
-              {{ t.args }}{% if t.kwargs and t.kwargs != "{}" and t.kwargs != "null" %}&nbsp;{{ t.kwargs }}{% endif %}
-            </td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     {% else %}
-      <div class="mk-empty">Queue is empty.</div>
+      <div class="mk-empty">{% if reserved_unknown %}Reservations unknown.{% else %}Responding workers report no reservations.{% endif %}</div>
     {% endif %}
   </section>
 

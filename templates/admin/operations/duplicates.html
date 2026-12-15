@@ -1,12 +1,12 @@
 {% extends "admin/base_site.html" %}
 {% block content %}<div class="ops">
-<p>Check editions and chapters before merging. A shared identifier can be intentional. Select two records in one group to compare their impact.</p>
+<p>Check editions and chapters before merging. A shared identifier can be intentional. {% if perms.engine.change_source and perms.engine.delete_source %}Select two records in one group to compare their impact.{% if not perms.engine.change_sourcefile %} Merging records with files requires change access to research files.{% endif %}{% else %}Merging requires change and delete access to sources.{% endif %}</p>
 {% for label,value,items in rows %}
 <section><h2>{{ label }} · {{ value }}</h2>
 <form method="post" action="{% url 'admin:engine_source_changelist' %}">{% csrf_token %}
 <input type="hidden" name="action" value="merge_sources">
 {% for item in items %}<div class="op-line">
-<label><input type="checkbox" name="_selected_action" value="{{ item.pk }}"> @{{ item.citation_key }} · {{ item.get_source_type_display }} · {{ item.year|default:"Undated" }}</label>
+<label>{% if perms.engine.change_source and perms.engine.delete_source %}<input type="checkbox" name="_selected_action" value="{{ item.pk }}">{% endif %} @{{ item.citation_key }} · {{ item.get_source_type_display }} · {{ item.year|default:"Undated" }}</label>
 <a href="{% url 'admin:engine_source_change' item.pk %}">{{ item.title }}</a>
 </div>{% endfor %}
 {% if perms.engine.change_source and perms.engine.delete_source %}<button>Compare selected pair</button>{% endif %}

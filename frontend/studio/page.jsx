@@ -8,13 +8,15 @@ const features = [
 ];
 
 export function PagePanel({ id }) {
+  const slug = document.getElementById('id_slug');
+  const target = { 'home-intro': '/', about: '/about/' }[slug.value];
   if (id === 'presentation') return <Attachments />;
   if (id === 'features')
     return (
       <>
         <p className="st-help">
-          Choose related sources and the topics readers can explore from this page.
-          Lower numbers appear first.
+          Choose related sources. Featured tags and categories appear only on the
+          homepage. Lower numbers appear first.
         </p>
         {features.map(
           ([name, title]) =>
@@ -39,8 +41,25 @@ export function PagePanel({ id }) {
       >
         <Field
           name="slug"
-          label="Page URL slug"
+          label="Page placement"
         />
+        <p className="st-help">
+          {target ? (
+            <>
+              Reader destination ·{' '}
+              <a
+                href={target}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {target}
+              </a>{' '}
+              (saved version)
+            </>
+          ) : (
+            'No reader destination for this slug. Choose home-intro for the homepage or about for /about/. Keep unused pages inactive.'
+          )}
+        </p>
       </Section>
       <Section title="Reading experience">
         <Field

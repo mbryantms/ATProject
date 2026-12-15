@@ -10,7 +10,7 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator
-from django.db import models, transaction
+from django.db import models
 from django.db.models import Q
 from django.template.defaultfilters import slugify
 
@@ -389,6 +389,22 @@ class Asset(TimeStampedModel, SoftDeleteModel):
     def __str__(self):
         return f"{self.title} - {self.get_asset_type_display()} ({self.key})"
 
+    @classmethod
+    def available(cls):
+        """Eligible for embedding. Public storage itself has no access control."""
+        return cls.objects.filter(
+            status=cls.Status.READY, is_deleted=False, is_public=True, permissions={}
+        )
+
+    @property
+    def is_available(self):
+        return (
+            self.status == self.Status.READY
+            and not self.is_deleted
+            and self.is_public
+            and self.permissions == {}
+        )
+
     def get_asset_type_display(self) -> str:
         """Return the human readable label for the asset_type choice."""
         field = self._meta.get_field("asset_type")
@@ -529,6 +545,21 @@ class Asset(TimeStampedModel, SoftDeleteModel):
         return f"{base_key}-{timestamp}"
 
     def save(self, *args, **kwargs):
+        fields = kwargs.get("update_fields")
+        if self.pk and (fields is None or {"file", "key"}.intersection(fields)):
+            original = (
+                type(self).all_objects.filter(pk=self.pk).values("file", "key").first()
+            )
+            if original and (
+                original["key"] != self.key
+                or (
+                    original["file"]
+                    and (not self.file._committed or original["file"] != self.file.name)
+                )
+            ):
+                raise ValidationError(
+                    "A saved media key and original are fixed. Upload a new version and update its references."
+                )
         # Skip file operations for presigned uploads (file doesn't exist yet)
         is_presigned_upload = self.status == "uploading" and self.upload_token
 
@@ -555,7 +586,9 @@ class Asset(TimeStampedModel, SoftDeleteModel):
             self.key = self._generate_unique_key(base_slug)
 
         # Skip file reading operations for presigned uploads
-        if not is_presigned_upload:
+        if not is_presigned_upload and (
+            self._state.adding or (fields and "file" in fields)
+        ):
             # Calculate file hash for deduplication
             if self.file and not self.file_hash:
                 import hashlib
@@ -572,17 +605,7 @@ class Asset(TimeStampedModel, SoftDeleteModel):
             if self.file:
                 self.populate_file_metadata()
 
-        # Determine if this is a new asset
-        is_new = self.pk is None
-
         super().save(*args, **kwargs)
-
-        # Trigger async metadata extraction for new assets
-        if is_new and self.file:
-            from engine.tasks import extract_metadata_async
-
-            # Always queue the task asynchronously. Let Celery handle broker errors.
-            transaction.on_commit(lambda: extract_metadata_async.delay(self.pk))
 
     def detect_asset_type(self):
         """Detect asset type from file extension."""

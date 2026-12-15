@@ -8,7 +8,10 @@ human-readable task names and improved display.
 from django.contrib import admin
 from django.utils.html import format_html
 from django_celery_results.admin import TaskResultAdmin as BaseTaskResultAdmin
-from django_celery_results.models import TaskResult
+from django_celery_results.models import GroupResult, TaskResult
+
+from .accounts import diagnostics
+from .mixins import ReadOnlyAdminMixin
 
 # Human-readable task name mappings
 TASK_NAME_DISPLAY = {
@@ -35,23 +38,56 @@ STATUS_PILL_CLASS = {
 }
 
 
-class TaskResultAdmin(BaseTaskResultAdmin):
+class ResultHistory(ReadOnlyAdminMixin):
+    change_list_template = "admin/engine/taskresult_changelist.html"
+
+    def changelist_view(self, request, extra_context=None):
+        return super().changelist_view(
+            request, {**(extra_context or {}), **diagnostics()}
+        )
+
+
+class GroupHistory(ResultHistory, admin.ModelAdmin):
+    list_display = ("group_id", "date_done")
+    fields = ("group_id", "date_created", "date_done")
+
+
+admin.site.unregister(GroupResult)
+admin.site.register(GroupResult, GroupHistory)
+
+
+class TaskResultAdmin(ResultHistory, BaseTaskResultAdmin):
     """
     Enhanced TaskResult admin with human-readable task names.
     """
 
-    change_list_template = "admin/engine/taskresult_changelist.html"
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": (
+                    "task_id",
+                    "task_name",
+                    "status",
+                    "worker",
+                    "date_created",
+                    "date_started",
+                    "date_done",
+                )
+            },
+        ),
+    )
 
     list_display = (
-        "short_task_id",
         "task_display_name",
         "colored_status",
         "date_done",
         "duration",
         "worker",
+        "short_task_id",
     )
     list_filter = ("status", "date_done", "task_name", "worker")
-    search_fields = ("task_name", "task_id", "status", "task_args", "task_kwargs")
+    search_fields = ("task_name", "task_id", "status")
     ordering = ("-date_done",)
 
     @admin.display(description="Task ID", ordering="task_id")
@@ -76,7 +112,7 @@ class TaskResultAdmin(BaseTaskResultAdmin):
                 func_name = parts[-1]
                 # Convert snake_case to Title Case
                 display_name = func_name.replace("_", " ").title()
-        return display_name
+        return display_name or obj.task_id[:8]
 
     @admin.display(description="Status", ordering="status")
     def colored_status(self, obj):

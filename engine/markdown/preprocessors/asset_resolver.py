@@ -8,8 +8,6 @@ Converts:
 
 import re
 
-from django.core.cache import cache
-
 
 def resolve_asset_keys(text: str, context: dict) -> str:
     """
@@ -27,23 +25,25 @@ def resolve_asset_keys(text: str, context: dict) -> str:
     from engine.models import Asset
 
     owner = context.get("content_object") or context.get("post")
-    asset_relation = None
-    if owner is not None and getattr(owner, "pk", None):
-        asset_relation = getattr(owner, "post_assets", None) or getattr(
-            owner, "page_assets", None
-        )
-
-    # Build the owner-local alias map when a saved content object is available.
-    alias_map = {}
-    if asset_relation is not None:
-        for content_asset in asset_relation.select_related("asset").all():
-            if content_asset.alias:
-                alias_map[content_asset.alias] = content_asset.asset
-
+    attachments = getattr(owner, "_editor_assets", None)
+    if attachments is None:
+        attachments = ()
+        if getattr(owner, "pk", None):
+            relation = getattr(owner, "post_assets", None) or getattr(
+                owner, "page_assets", None
+            )
+            if relation is not None:
+                attachments = relation.select_related("asset")
+    alias_map = {row.alias: row for row in attachments if row.alias}
+    attached = {row.asset.key: row for row in attachments}
     # Pattern for @asset:key or @alias
     # Matches: ![alt](@asset:key) or ![alt](@alias) or [text](@asset:key)
     # Allow uppercase, lowercase, digits, hyphens, and underscores in keys
     pattern = r"(!?\[([^\]]*)\]\(@)(asset:)?([a-zA-Z0-9_-]+)(\?[^\)]*)?\)"
+
+    keys = {match.group(4) for match in re.finditer(pattern, text)}
+    # Never cache approval across renders. One lookup also covers bare keys.
+    by_key = Asset.available().in_bulk(keys, field_name="key") if keys else {}
 
     def replace_asset_ref(match):
         # Group 0: entire match
@@ -58,52 +58,13 @@ def resolve_asset_keys(text: str, context: dict) -> str:
         key = match.group(4)  # Asset key or alias
         query_params = match.group(5) or ""  # Optional ?width=800
 
-        asset = None
-        asset_metadata = {}
-
-        if is_global:
-            # Global asset reference: @asset:key
-            # Use cache to avoid repeated DB queries
-            cache_key = f"asset:{key}"
-            asset = cache.get(cache_key)
-
-            if not asset:
-                try:
-                    # Only use ready assets (not draft or archived)
-                    asset = Asset.objects.get(key=key, is_deleted=False, status="ready")
-                    cache.set(cache_key, asset, 3600)  # Cache 1 hour
-                except Asset.DoesNotExist:
-                    # Asset not found, return original
-                    return match.group(0)
-        else:
-            # Post alias reference: @alias
-            asset = alias_map.get(key)
-            if not asset:
-                # Try global key as fallback
-                try:
-                    asset = Asset.objects.get(key=key, is_deleted=False, status="ready")
-                except Asset.DoesNotExist:
-                    return match.group(0)
-
-        if not asset:
+        row = None if is_global else alias_map.get(key)
+        asset = row.asset if row else by_key.get(key)
+        if not asset or not asset.is_available or not asset.file:
             return match.group(0)
-
-        # Apply content-local caption/alt overrides when the asset is attached.
-        if asset_relation is not None:
-            if not is_global and key in alias_map:
-                content_asset = asset_relation.filter(alias=key).first()
-            else:
-                content_asset = asset_relation.filter(asset=asset).first()
-
-            if content_asset:
-                alt_text = content_asset.get_alt_text() or link_text
-                asset_metadata["caption"] = content_asset.get_caption()
-            else:
-                alt_text = asset.alt_text or link_text
-                asset_metadata["caption"] = asset.caption
-        else:
-            alt_text = asset.alt_text or link_text
-            asset_metadata["caption"] = asset.caption
+        row = row or attached.get(key)
+        alt_text = (row.get_alt_text() if row else asset.alt_text) or link_text
+        asset_metadata = {"caption": row.get_caption() if row else asset.caption}
 
         # Build asset URL with data attributes for postprocessor
         # Store metadata in data attributes for later processing

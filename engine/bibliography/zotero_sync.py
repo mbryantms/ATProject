@@ -13,6 +13,7 @@ We use zot.top() to fetch only top-level items, not zot.items() which returns ev
 """
 
 import logging
+import re
 from contextlib import contextmanager
 
 from django.core.files.base import ContentFile
@@ -22,13 +23,23 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 
-def get_zotero_client():
+def api_item_key(identifier):
+    """Keep the full CSL ID for matching, use its item key for Zotero API paths."""
+    match = re.fullmatch(r"[0-9]+/([A-Z0-9]{8})", identifier)
+    if match:
+        return match[1]
+    if re.fullmatch(r"[A-Za-z0-9]+", identifier):
+        return identifier
+    raise ValueError("Unrecognized Zotero item identifier")
+
+
+def get_zotero_client(settings=None):
     """Create a pyzotero client from SiteSettings configuration."""
     from pyzotero import zotero
 
     from engine.models import SiteSettings
 
-    settings = SiteSettings.load()
+    settings = settings or SiteSettings.objects.get_or_create(pk=1)[0]
     if not settings.zotero_library_id or not settings.zotero_api_key:
         raise ValueError(
             "Zotero is not configured. Set library ID and API key in Site Settings."
@@ -43,9 +54,12 @@ def get_zotero_client():
 
 @contextmanager
 def track_sync(scope):
-    from engine.models import SyncRun
+    from engine.models import SiteSettings, SyncRun
 
-    run = SyncRun.objects.create(scope=scope)
+    with transaction.atomic():
+        # Serialize the start of a job with a confirmed library switch.
+        SiteSettings.objects.select_for_update().get_or_create(pk=1)
+        run = SyncRun.objects.create(scope=scope)
     counts = {}
     try:
         yield counts
@@ -58,10 +72,21 @@ def track_sync(scope):
         run.save(update_fields=["counts", "finished"])
 
 
-def sync_zotero_library(full=False, dry_run=False, download_attachments=True):
+def sync_zotero_library(
+    full=False, dry_run=False, download_attachments=True, expected_library=None
+):
     if dry_run:
         return _sync_library(full, True, download_attachments)
     with track_sync("Full library" if full else "Incremental") as totals:
+        if expected_library is not None:
+            from engine.models import SiteSettings
+
+            if SiteSettings.objects.get(pk=1).library_scope != expected_library:
+                totals["errors"] = 1
+                return {
+                    "errors": 1,
+                    "error_details": ["Library changed. Review and queue again."],
+                }
         stats = _sync_library(full, False, download_attachments)
         totals.update(stats)
         return stats
@@ -90,8 +115,10 @@ def _sync_library(
     """
     from engine.models import SiteSettings, Source
 
-    settings = SiteSettings.load()
-    zot = get_zotero_client()
+    # Read one authoritative identity and cursor for this job. Cached
+    # site chrome can outlive a settings transaction.
+    settings = SiteSettings.objects.get_or_create(pk=1)[0]
+    zot = get_zotero_client(settings)
 
     stats = {
         "created": 0,
@@ -154,7 +181,9 @@ def _sync_library(
 
     for item in items:
         try:
-            source = _process_zotero_item(item, existing_keys, stats, dry_run)
+            source = _process_zotero_item(
+                item, existing_keys, stats, dry_run, settings.library_scope
+            )
 
             # Download PDF attachments for this source
             if source and download_attachments and not dry_run:
@@ -171,7 +200,12 @@ def _sync_library(
         try:
             from django.core.cache import cache
 
-            SiteSettings.objects.filter(pk=1).update(
+            SiteSettings.objects.filter(
+                pk=1,
+                zotero_library_id=settings.zotero_library_id,
+                zotero_library_type=settings.zotero_library_type,
+                zotero_last_sync_version__lte=new_version,
+            ).update(
                 zotero_last_sync_version=new_version,
                 zotero_last_sync_at=timezone.now(),
             )
@@ -188,6 +222,7 @@ def _process_zotero_item(
     existing_keys: set,
     stats: dict,
     dry_run: bool,
+    library: str,
 ):
     """
     Process a single Zotero CSL-JSON item into a Source record.
@@ -206,7 +241,11 @@ def _process_zotero_item(
     zotero_key = str(item_id)
     if not zotero_key:
         raise ValueError("Missing Zotero identity")
-    existing = Source.all_objects.filter(zotero_key=zotero_key).first()
+    matches = Source.all_objects.filter(zotero_key=zotero_key, zotero_library=library)
+    try:
+        existing = matches.get()
+    except Source.DoesNotExist:
+        existing = None
 
     if existing:
         # Update existing source (but never overwrite citation_key)
@@ -221,7 +260,7 @@ def _process_zotero_item(
             stats["created"] += 1
             return None
 
-        source = Source()
+        source = Source(zotero_library=library)
         _update_source_from_csl(source, csl_item)
         source.zotero_key = zotero_key
         source.zotero_raw = csl_item
@@ -293,7 +332,11 @@ def import_existing(source, incoming, stats):
 
     current = (
         Source.objects.select_for_update()
-        .filter(pk=source.pk, zotero_key=source.zotero_key)
+        .filter(
+            pk=source.pk,
+            zotero_key=source.zotero_key,
+            zotero_library=source.zotero_library,
+        )
         .first()
     )
     if not current:
@@ -328,16 +371,40 @@ def _download_attachments(zot, source, stats: dict) -> None:
     """
     from engine.models import SourceFile, SourceFileProvenance
 
-    if source.files.exists():
-        return  # Already has archived file(s)
+    def count(key):
+        stats[key] = stats.get(key, 0) + 1
 
-    if not source.zotero_key:
+    def set_issue(reason):
+        # Keep the retry queue independent of run history. Never assign an
+        # earlier library item's error to a different or now-archived work.
+        query = type(source).objects.filter(
+            pk=source.pk,
+            zotero_key=source.zotero_key,
+            zotero_library=source.zotero_library,
+        )
+        if reason:
+            query = query.filter(files__isnull=True)
+        query.exclude(zotero_pdf_issue=reason).update(zotero_pdf_issue=reason)
+
+    def failed(stage):
+        set_issue(stage)
+        count("errors")
+        count("attachments_failed")
+        count(f"attachments_{stage}_failed")
+        stats.setdefault("error_details", []).append(
+            f"{source.citation_key}: PDF {stage} failed. Retry selected sources."
+        )
+        logger.warning("Zotero PDF %s failed for source %s", stage, source.pk)
+
+    if source.files.exists() or not source.zotero_key:
+        set_issue("")
+        count("attachments_skipped")
         return
 
     try:
-        children = zot.children(source.zotero_key)
+        children = zot.children(api_item_key(source.zotero_key))
     except Exception:
-        logger.debug("Could not fetch children for Zotero item %s", source.zotero_key)
+        failed("lookup")
         return
 
     for child in children:
@@ -351,13 +418,15 @@ def _download_attachments(zot, source, stats: dict) -> None:
 
         child_key = child.get("key", "")
         if not child_key:
-            continue
+            failed("transfer")
+            return
 
         try:
             # pyzotero's file() returns the raw file content as bytes
             pdf_content = zot.file(child_key)
             if not pdf_content:
-                continue
+                failed("transfer")
+                return
 
             # Build a filename
             filename = data.get("filename", f"{source.citation_key}.pdf")
@@ -372,9 +441,25 @@ def _download_attachments(zot, source, stats: dict) -> None:
                 # after hashing — a dedup hit skips the upload entirely.
                 file=ContentFile(pdf_content, name=filename),
             )
-            source_file.save()
+            with transaction.atomic():
+                # Another sync may have finished this transfer while we fetched.
+                current = (
+                    type(source)
+                    .objects.select_for_update()
+                    .filter(
+                        pk=source.pk,
+                        zotero_key=source.zotero_key,
+                        zotero_library=source.zotero_library,
+                    )
+                    .first()
+                )
+                if not current or current.files.exists():
+                    count("attachments_skipped")
+                    return
+                source_file.save()
+                set_issue("")
 
-            stats["attachments_downloaded"] += 1
+            count("attachments_downloaded")
             logger.info(
                 "Downloaded PDF for %s (%s, %d bytes)",
                 source.citation_key,
@@ -382,15 +467,12 @@ def _download_attachments(zot, source, stats: dict) -> None:
                 len(pdf_content),
             )
 
-            # Only download the first PDF per source
-            break
-
         except Exception:
-            logger.debug(
-                "Could not download attachment %s for %s",
-                child_key,
-                source.citation_key,
-            )
+            failed("transfer")
+        return  # Only try the first PDF, so retries never substitute another file.
+
+    set_issue("")
+    count("attachments_unavailable")
 
 
 def _update_source_from_csl(source, csl_item: dict) -> None:

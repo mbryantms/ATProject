@@ -143,11 +143,11 @@
 
 /* Metadata summary status badges */
 .mk-meta-complete {
-  color: #2e7d32;
+  color: var(--body-quiet-color);
   font-weight: 600;
 }
 .mk-meta-incomplete {
-  color: #c77700;
+  color: var(--body-fg);
   font-weight: 600;
 }
 

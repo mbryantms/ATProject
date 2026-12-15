@@ -15,6 +15,7 @@
           {% endif %}
         </h3>
         {{ row.form.non_field_errors }}
+        {{ row.form.review_version }}
         <div class="rs-file-fields">
           {% for section in row %}{% for line in section %}{% for field in line %}
             {% if field.is_readonly %}
@@ -26,7 +27,7 @@
               <div class="rs-input-{{ field.field.name }}">
                 {{ field.field.errors }}
                 {% if field.field.name == 'is_public' %}
-                  <label>{{ field.field }} Allow readers to access this file</label><small id="{{ field.field.id_for_label }}_helptext">Only if you have permission to share it.</small>
+                  <label>{{ field.field }} Allow readers to access this file</label><small id="{{ field.field.id_for_label }}_helptext">Only if you have permission to share it.{% if row.original %} Replacements with different content are saved privately. Review the saved file before enabling access again.{% endif %}</small>
                 {% else %}
                   <label for="{{ field.field.id_for_label }}">{% if field.field.name == 'file' and row.original %}Replace file{% else %}{{ field.field.label }}{% endif %}</label>
                   {{ field.field }}

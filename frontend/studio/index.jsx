@@ -67,13 +67,26 @@ const publicAction = () => button('_apply_post');
 function publication() {
   if (page) {
     const active = field('is_active').checked;
+    const destination = { 'home-intro': 'the homepage', about: '/about/' }[
+      field('slug').value
+    ];
     return {
-      save: isCopy ? 'Save working copy' : active ? 'Publish page' : 'Save draft',
-      apply: active ? 'Publish changes' : 'Take offline',
+      save: isCopy
+        ? 'Save working copy'
+        : active && destination
+          ? 'Publish page'
+          : 'Save page',
+      apply: active
+        ? destination
+          ? 'Publish changes'
+          : 'Apply changes'
+        : 'Take offline',
       outcome:
         (isCopy ? 'Saving a copy leaves the current page unchanged. ' : '') +
         (active
-          ? 'The page will be visible when published.'
+          ? destination
+            ? 'Shown on ' + destination + '.'
+            : 'Unconnected page. Choose a placement in Details before activating.'
           : 'The page will be hidden from readers.'),
     };
   }
@@ -88,7 +101,7 @@ function publication() {
     : {
         draft: 'Save draft',
         scheduled: 'Save schedule',
-        published: 'Publish',
+        published: field('published_at_0').value ? 'Publish' : 'Publish now',
         archived: 'Archive post',
       }[state];
   const apply = {
@@ -109,7 +122,10 @@ function publication() {
       (actions.dataset.scheduled === 'yes'
         ? 'Check the publication time. ' + audience
         : 'Automatic publishing is off in Site settings.'),
-    published: 'Publication follows the selected dates. ' + audience,
+    published:
+      (field('published_at_0').value
+        ? 'Publication follows the selected dates. '
+        : 'Blank publication time means publish now. ') + audience,
     archived: 'Archived articles are removed from public view.',
   }[state];
   return {
@@ -219,9 +235,11 @@ function Actions({ save, apply, dirty, go }) {
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => go('history', '_editorial_note')}>
-            Add revision note
-          </DropdownMenuItem>
+          {tabs.some(([id]) => id === 'history') && field('_editorial_note') && (
+            <DropdownMenuItem onSelect={() => go('history', '_editorial_note')}>
+              Add revision note
+            </DropdownMenuItem>
+          )}
           {extraLinks.map((link) => (
             <DropdownMenuItem
               key={link.className}
@@ -242,12 +260,18 @@ function Actions({ save, apply, dirty, go }) {
 const wordCount = () => field(body).value.match(/\S+/g)?.length || 0;
 function App() {
   const [tab, setTab] = useState(current);
+  const [fallback, setFallback] = useState(
+    Boolean(workspace() && current() !== workspace()),
+  );
   const [dirty, setDirty] = useState(false);
   const [, refresh] = useState(0);
   const [words, setWords] = useState(wordCount);
   const state = publication();
   function select(id) {
     if (!id) return;
+    const valid = tabs.some(([key]) => key === id);
+    setFallback(!valid);
+    if (!valid) id = 'write';
     setTab(id);
     const url = new URL(location.href);
     if (url.protocol !== 'file:') {
@@ -424,6 +448,9 @@ function App() {
           ))}
         </TabsList>
       </div>
+      {fallback && (
+        <p role="status">That workspace is unavailable. Opened Write instead.</p>
+      )}
       <div className="st-layout">
         <div className="st-main">
           {tabs.map(([id]) => (

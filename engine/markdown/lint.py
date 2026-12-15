@@ -151,6 +151,8 @@ def _lint_assets(content, post_assets):
         return []
     from engine.models import Asset
 
+    blocked = {pa.alias for pa in post_assets if pa.alias and not pa.asset.is_available}
+    post_assets = [pa for pa in post_assets if pa.asset and pa.asset.is_available]
     # Effective alt text per alias / attached key: the per-post override wins,
     # then the asset's own alt — mirroring PostAsset.get_alt_text().
     alias_alt = {
@@ -170,9 +172,9 @@ def _lint_assets(content, post_assets):
 
     candidates = {m.group(4) for m in ASSET_REF_RE.finditer(content)}
     global_rows = (
-        Asset.objects.filter(
-            key__in=candidates, is_deleted=False, status="ready"
-        ).values_list("key", "alt_text", "asset_type")
+        Asset.available()
+        .filter(key__in=candidates)
+        .values_list("key", "alt_text", "asset_type")
         if candidates
         else []
     )
@@ -190,7 +192,9 @@ def _lint_assets(content, post_assets):
             resolved = key in post_key_alt or key in global_alt
             label = f"@asset:{key}"
         else:
-            resolved = key in alias_alt or key in post_key_alt or key in global_alt
+            resolved = key not in blocked and (
+                key in alias_alt or key in post_key_alt or key in global_alt
+            )
             label = f"@{key}"
 
         if not resolved:

@@ -295,6 +295,42 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
     importance = models.PositiveIntegerField(choices=VALUE_CHOICES, default=1)
 
     # --- Audit / Extensibility ---
+    scheduled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        editable=False,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    schedule_problem = models.CharField(
+        max_length=500, editable=False, blank=True, default=""
+    )
+    schedule_attempt = models.DateTimeField(null=True, editable=False)
+    automatic_publication = models.DateTimeField(null=True, editable=False)
+
+    @staticmethod
+    def schedule_queue(queryset, mode, enabled):
+        scheduled = queryset.filter(status="scheduled")
+        if mode == "blocked":
+            return scheduled.exclude(schedule_problem="") if enabled else scheduled
+        if not enabled:
+            return scheduled.none()
+        ready = scheduled.filter(schedule_problem="")
+        if mode == "overdue":
+            return ready.filter(published_at__lte=timezone.now())
+        return ready.filter(published_at__gt=timezone.now())
+
+    def schedule_summary(self, enabled):
+        if self.status != self.Status.SCHEDULED:
+            return ""
+        if not enabled:
+            return "Blocked · Enable scheduled publishing in Site settings."
+        if self.schedule_problem:
+            return f"Blocked · {self.schedule_problem} Correct the article and retry."
+        if self.published_at and self.published_at <= timezone.now():
+            return "Overdue · Check the worker or retry from Posts."
+        return "Scheduled"
+
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -504,9 +540,12 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
             return
         from engine.markdown.lint import lint_markdown, summarize
 
+        assets = getattr(self, "_editor_assets", None)
+        if assets is None:
+            assets = self.post_assets.select_related("asset") if self.pk else []
         issues = lint_markdown(
             self.content_markdown,
-            post_assets=self.post_assets.select_related("asset") if self.pk else [],
+            post_assets=assets,
             current_post_pk=self.pk,
         )
         blocking = [
@@ -609,9 +648,13 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         # (``order``/``width``), so "first matching" is identical to the prior
         # ``.filter(...).first()`` result.
         first_image = None
-        for post_asset in self.post_assets.all():
+        for post_asset in (
+            self._editor_assets
+            if hasattr(self, "_editor_assets")
+            else self.post_assets.all()
+        ):
             asset = post_asset.asset
-            if asset and asset.asset_type == "image" and asset.status == "ready":
+            if asset and asset.asset_type == "image" and asset.is_available:
                 first_image = post_asset
                 break
         if not first_image:
@@ -817,6 +860,20 @@ class Post(TimeStampedModel, SoftDeleteModel, UniqueSlugMixin):
         if not text:
             return 0
         return len(re.findall(r"\w+", text))
+
+
+class DiscardedCopy(models.Model):
+    """Keep only the most recent discarded shared copy per document."""
+
+    post = models.OneToOneField(
+        "Post", null=True, on_delete=models.CASCADE, related_name="+"
+    )
+    page = models.OneToOneField(
+        "Page", null=True, on_delete=models.CASCADE, related_name="+"
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    fields = models.JSONField(default=dict)
+    base = models.CharField(max_length=128)
 
 
 class PostWorkingCopy(models.Model):
