@@ -242,6 +242,7 @@ def resync_zotero_sources(self, source_ids):
     """Re-import a specific set of sources from Zotero (admin bulk action)."""
     from engine.bibliography.zotero_sync import (
         _download_attachments,
+        api_item_key,
         get_zotero_client,
         import_existing,
         track_sync,
@@ -261,12 +262,15 @@ def resync_zotero_sources(self, source_ids):
                 stats["inactive_library"] = stats.get("inactive_library", 0) + 1
                 continue
             try:
-                items = zot.item(source.zotero_key, format="csljson")
+                key = api_item_key(source.zotero_key)
+                items = zot.item(key, format="csljson")
                 if isinstance(items, dict) and "items" in items:
                     items = items["items"]
                 item = items if isinstance(items, dict) else items[0]
                 if not item or not item.get("title"):
                     raise ValueError("Missing item metadata")
+                if str(item.get("id")) not in {source.zotero_key, key}:
+                    raise ValueError("Zotero returned a different item")
                 updated = import_existing(source, item, stats)
                 if updated:
                     _download_attachments(zot, updated, stats)

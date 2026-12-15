@@ -13,6 +13,7 @@ We use zot.top() to fetch only top-level items, not zot.items() which returns ev
 """
 
 import logging
+import re
 from contextlib import contextmanager
 
 from django.core.files.base import ContentFile
@@ -20,6 +21,16 @@ from django.db import transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+
+def api_item_key(identifier):
+    """Keep the full CSL ID for matching, use its item key for Zotero API paths."""
+    match = re.fullmatch(r"[0-9]+/([A-Z0-9]{8})", identifier)
+    if match:
+        return match[1]
+    if re.fullmatch(r"[A-Za-z0-9]+", identifier):
+        return identifier
+    raise ValueError("Unrecognized Zotero item identifier")
 
 
 def get_zotero_client(settings=None):
@@ -391,7 +402,7 @@ def _download_attachments(zot, source, stats: dict) -> None:
         return
 
     try:
-        children = zot.children(source.zotero_key)
+        children = zot.children(api_item_key(source.zotero_key))
     except Exception:
         failed("lookup")
         return

@@ -424,6 +424,29 @@ class LibraryTests(TestCase):
         self.assertEqual(back.context["matches"], 1)
         self.assertEqual(back.context["returning"], 1)
 
+    @patch("engine.bibliography.zotero_sync.get_zotero_client")
+    def test_prefixed_csl_id_is_retained_but_api_uses_only_item_key(self, client):
+        item = {"id": "12345678/AB4CDE89", "type": "article-journal", "title": "Maps"}
+        zot = Mock(links={})
+        client.return_value = zot
+        zot.last_modified_version.return_value = 1
+        zot.top.return_value = {"items": [item]}
+        zot.children.return_value = []
+        self.assertEqual(sync_zotero_library()["created"], 1)
+        zot.children.assert_called_once_with("AB4CDE89")
+        source = Source.objects.get(zotero_key=item["id"])
+        zot.item.return_value = {"items": [dict(item, title="Revised maps")]}
+        self.assertEqual(resync_zotero_sources.run([source.pk])["updated"], 1)
+        zot.item.assert_called_once_with("AB4CDE89", format="csljson")
+        zot.children.assert_called_with("AB4CDE89")
+        source.refresh_from_db()
+        self.assertEqual(source.zotero_key, item["id"])
+        self.assertEqual(source.title, "Revised maps")
+        zot.item.return_value = {"items": [dict(item, id="99999999/AB4CDE89")]}
+        self.assertEqual(resync_zotero_sources.run([source.pk])["errors"], 1)
+        source.refresh_from_db()
+        self.assertEqual(source.title, "Revised maps")
+
     def test_switch_refused_but_credential_rotation_allowed(self):
         self.settings.zotero_last_sync_version = 90
         self.settings.save()
